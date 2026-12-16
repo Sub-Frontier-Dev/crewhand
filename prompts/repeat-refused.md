@@ -1,0 +1,1 @@
+Not run: you called {tool} with these exact arguments {count} times since the last message of the user. The result is the same each time, and it is in this conversation already. Use it, call another tool or other arguments, or write your report.

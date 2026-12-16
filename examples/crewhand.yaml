@@ -1,0 +1,77 @@
+# An example config of crewhand. Change base_url and the model name, then start a worker with:
+#   echo "Add a test for parse_date." | crewhand run -c examples/crewhand.yaml
+# Only endpoint.base_url and agent.model are required. Every other setting is optional.
+# docs/config.md describes each field.
+
+endpoint:
+  # Any server with the OpenAI chat completions API: vLLM, llama.cpp, SGLang, Ollama (/v1),
+  # LM Studio, OpenRouter, a cloud provider.
+  base_url: http://127.0.0.1:8000/v1
+  api_key_env: OPENAI_API_KEY   # the name of the environment variable that holds your key. Remove it for a local server.
+  idle_timeout_ms: 300000       # how long the server may send nothing before a try counts as failed
+  # parallel: 1                 # for a server that serves one request at a time: agents take turns
+  retry: {max: 3, first_delay_ms: 1000, max_delay_ms: 30000}   # tries after a failure that can pass
+  # extra_body: {top_k: 20}     # fields that go into each request as they are
+
+# What crewhand should know about a model. The id is the model name that your server knows.
+models:
+  - id: coder
+    context_window: 131072
+    max_tokens: 16384
+    # Maps each thinking level to the reasoning_effort word of the server. null sends none.
+    efforts: {off: null, low: low, high: high}
+    # Compaction shortens a long history. headroom_tokens is the room that stays free below the window.
+    compaction: {headroom_tokens: 16384, summary_max_tokens: 4096}
+    # keep sends the reasoning of earlier answers back. drop leaves it out of each request.
+    reasoning_history: keep
+
+# The main agent. Its model is the id of an entry of models above, or any model name of the server.
+agent:
+  model: coder
+  effort: high                  # the thinking level, one of the keys of efforts above
+  persona: |
+    You are a coder. You change the code of this repository to do the task, and you
+    test your change. Your final answer is a short report of what you changed.
+
+permission: workspace-write     # the agent may change files in the work folder. Use read-only to forbid it.
+
+# The sandbox of the commands that the model runs. docs/isolation.md says what it does not protect.
+sandbox:
+  runner: auto                  # bwrap if it works, else no command runs
+  # To hide folders, use a runner program of your own. The file tools then hide them too:
+  # runner: [/path/to/wrapper]
+  # hidden: [/home/me]
+  # shown: [/home/me/project]
+
+# Helpers are more agents that the main agent can start. Each role gets a tool that starts it.
+helpers:
+  max_active: 4                 # the most helpers that run at once
+  roles:
+    - tool: start_researcher
+      persona: You are a researcher. You find facts in the code and report them with their files.
+      hide_tools: [write, edit]
+
+notes:
+  context: true                 # a note at 50, 70 and 85 percent of the context window
+  continue_after_limit: {row: 2, times: 8}
+
+tool_output:
+  inline_bytes: 8192            # longer output is kept in a file of /tmp, and the model gets a digest
+  read_bytes: 8192              # a read without limit gives this much of a long file, and says how to read on
+
+# MCP servers, over HTTP or over stdio:
+# mcp:
+#   - {name: docs, url: 'http://127.0.0.1:9000/mcp', bearer_env: DOCS_TOKEN}
+#   - {name: graph, command: [graph-server, --stdio]}
+
+# Programs that guard the worker or add messages. See docs/hooks.md:
+# hooks:
+#   - {event: before_tool, command: [./policy.sh], tools: [write, edit, bash]}
+#   - {event: after_answer, command: [./check-report.sh]}
+
+# A tool that a program runs. See docs/hooks.md:
+# tools:
+#   - name: ask_lead
+#     description: Ask the lead of your team one question, and wait for the answer.
+#     parameters: {type: object, properties: {question: {type: string}}, required: [question]}
+#     command: [./ask-lead.sh]

@@ -1,0 +1,1 @@
+[The output has {bytes} bytes in {lines} lines, too long for the context, and it is not kept: {reason}. Below are its first lines, the lines from between them that look like a failure, and its last lines. Run the command again with a filter, such as grep, head or a count, to see other parts.]

@@ -1,0 +1,289 @@
+//! Compaction of the history of an agent. Long tool results are cut to their head and tail. If
+//! that is not enough, a summary replaces the older messages. The texts come from `prompts/`.
+
+use serde_json::{Value, json};
+
+use crate::config::{Choice, Endpoint, Model as Entry};
+use crate::llm;
+use crate::prompts::{Prompts, Text};
+use crate::session::{Held, Session};
+
+/// The longest tool result that stays whole, and the parts of a longer one that stay.
+pub const PRUNE_ABOVE: usize = 8192;
+const PRUNE_HEAD: usize = 4096;
+const PRUNE_TAIL: usize = 1024;
+pub const PRUNE_MARKER: &str = "\n\n[... tool result middle pruned ...]\n\n";
+
+const THRESHOLD_RATIO: f64 = 0.8;
+const RETAIN_RATIO: f64 = 0.16;
+
+pub const SUMMARY_OPEN: &str = "<compacted-summary>";
+pub const SUMMARY_CLOSE: &str = "</compacted-summary>";
+
+pub fn checkpoint(prompts: &Prompts, summary: &str) -> String {
+    format!("{}\n\n{SUMMARY_OPEN}\n{}\n{SUMMARY_CLOSE}", prompts.get(Text::CompactionPreamble), summary.trim())
+}
+
+pub fn prune(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= PRUNE_ABOVE {
+        return None;
+    }
+    let head: String = chars[..PRUNE_HEAD].iter().collect();
+    let tail: String = chars[chars.len() - PRUNE_TAIL..].iter().collect();
+    Some(format!("{head}{PRUNE_MARKER}{tail}"))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Spec {
+    pub threshold: u64,
+    pub retain: u64,
+}
+
+/// The threshold is the smaller of 80% of the window and the window less the reserved answer and
+/// the headroom. 16% of the message budget stays.
+pub fn spec(window: u64, reserved: u64, headroom: u64) -> Spec {
+    let budget = window.saturating_sub(reserved);
+    let pressure = budget.saturating_sub(headroom).max(1);
+    let threshold = ((window as f64 * THRESHOLD_RATIO) as u64).min(pressure);
+    let retain = ((budget as f64 * RETAIN_RATIO) as u64).min(threshold.saturating_sub(1));
+    Spec { threshold, retain }
+}
+
+/// A rough count of tokens: four characters each.
+pub fn estimate(messages: &[Held]) -> u64 {
+    messages.iter().map(|h| h.message.to_string().len() as u64 / 4).sum()
+}
+
+/// The first message that stays: the newest messages up to `retain` tokens, starting at a user or
+/// an assistant message, so that each tool result keeps its call. A long tool result counts as
+/// pruned, as the kept messages are pruned after the summary.
+pub fn first_kept(history: &[Held], retain: u64) -> usize {
+    let mut at = history.len();
+    let mut sum = 0;
+    while at > 0 {
+        let size = estimate(&history[at - 1..at]).saturating_sub(prunable(&history[at - 1..at]));
+        if sum + size > retain {
+            break;
+        }
+        sum += size;
+        at -= 1;
+    }
+    while at < history.len() && history[at].message["role"] == "tool" {
+        at += 1;
+    }
+    at
+}
+
+#[cfg(test)]
+pub fn is_summary_request(body: &Value) -> bool {
+    let last = body["messages"].as_array().and_then(|m| m.last());
+    last.is_some_and(|m| m["role"] == "user" && m["content"] == Text::CompactionRequest.default_text())
+}
+
+pub fn is_overflow(error: &str) -> bool {
+    let e = error.to_lowercase();
+    OVERFLOW_SIGNS.iter().any(|sign| e.contains(sign))
+}
+
+/// Words with which model servers say that a request is longer than the context. Each names the
+/// size of the context or the tokens, so that an error such as "context deadline exceeded" of a
+/// timeout does not count.
+const OVERFLOW_SIGNS: [&str; 14] = [
+    "context length",
+    "context_length",
+    "context window",
+    "context size",
+    "context limit",
+    "context overflow",
+    "maximum context",
+    "exceed context",
+    "exceeds context",
+    "exceeds the context",
+    "exceeds the model's context",
+    "too many tokens",
+    "prompt is too long",
+    "input is too long",
+];
+
+pub fn text_of(message: &Value) -> &str {
+    message["content"].as_str().unwrap_or("")
+}
+
+pub struct History<'a> {
+    pub messages: &'a mut Vec<Held>,
+    pub session: &'a mut Session,
+    pub last_prompt: &'a mut u64,
+    pub sent_len: &'a mut usize,
+    pub turn: u64,
+    /// The tokens of the requests of the agent, which count the summary request too.
+    pub usage: &'a mut crate::llm::Totals,
+}
+
+/// The model of the summary, with the compaction policy of the model:
+/// (headroom tokens, max tokens of the summary).
+pub struct Model<'a> {
+    pub endpoint: &'a Endpoint,
+    pub client: &'a reqwest::Client,
+    pub choice: &'a Choice,
+    pub entry: &'a Entry,
+    pub policy: (u64, u64),
+    pub prompts: &'a Prompts,
+    pub end_above: Option<u64>,
+}
+
+impl Model<'_> {
+    pub fn spec(&self) -> Spec {
+        match self.end_above {
+            Some(threshold) => end_spec(threshold),
+            None => spec(self.entry.context_window, self.entry.max_tokens.unwrap_or(4096), self.policy.0),
+        }
+    }
+}
+
+/// The compaction at the end of a turn keeps the newest quarter of its threshold as it is.
+pub fn end_spec(threshold: u64) -> Spec {
+    Spec { threshold, retain: threshold / 4 }
+}
+
+/// The estimated tokens of the next request, if they pass the threshold, or with `force`.
+pub fn due(history: &[Held], sent_len: usize, last_prompt: u64, spec: &Spec, force: bool) -> Option<u64> {
+    let measure = last_prompt + estimate(&history[sent_len.min(history.len())..]);
+    (force || (last_prompt != 0 && measure >= spec.threshold)).then_some(measure)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Pruned,
+    /// A summary replaced the older messages. The facts of the session follow it again.
+    Summarized,
+}
+
+fn prune_from(h: &mut History<'_>, from: usize) {
+    let mut saved = 0u64;
+    for at in from..h.messages.len() {
+        if h.messages[at].message["role"] != "tool" {
+            continue;
+        }
+        let Some(short) = prune(text_of(&h.messages[at].message)) else { continue };
+        saved += (text_of(&h.messages[at].message).len() - short.len()) as u64 / 4;
+        let old = h.messages[at].seq;
+        let call = h.messages[at].message["tool_call_id"].clone();
+        h.session.tool_result_pruned(old, &call, &short);
+        h.messages[at].message["content"] = Value::String(short);
+    }
+    *h.last_prompt = h.last_prompt.saturating_sub(saved);
+}
+
+fn prunable(messages: &[Held]) -> u64 {
+    let saving = |held: &Held| prune(text_of(&held.message)).map(|short| (text_of(&held.message).len() - short.len()) as u64 / 4);
+    messages.iter().filter(|held| held.message["role"] == "tool").filter_map(saving).sum()
+}
+
+/// A summary goes first and only the kept messages are pruned after it, because pruning changes
+/// the history and a summary request after it would miss the prompt cache of the server. Only a
+/// request that the server refused as too long prunes everything first.
+pub async fn run(mut h: History<'_>, m: Model<'_>, measure: u64, force: bool, system: String, tools: Vec<Value>) -> anyhow::Result<Outcome> {
+    let spec = m.spec();
+    if force || measure.saturating_sub(prunable(h.messages)) < spec.threshold {
+        prune_from(&mut h, 0);
+        if !force {
+            return Ok(Outcome::Pruned);
+        }
+    }
+    let cut = first_kept(h.messages, if force { 0 } else { spec.retain });
+    if cut == 0 {
+        prune_from(&mut h, 0);
+        return Ok(Outcome::Pruned);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    h.session.compaction_start(&id, h.turn);
+    let mut messages = vec![json!({"role": "system", "content": system})];
+    messages.extend(h.messages[..cut].iter().map(|held| held.message.clone()));
+    messages.push(json!({"role": "user", "content": m.prompts.get(Text::CompactionRequest)}));
+    let reply = summarize(&m, &messages, &tools, h.usage).await?;
+    let summary = reply.text.trim().to_string();
+    if summary.is_empty() || reply.cut_at_limit() {
+        h.session.compaction_end(&id, h.turn, true);
+        prune_from(&mut h, 0);
+        return Ok(Outcome::Pruned);
+    }
+    let checkpoint = checkpoint(m.prompts, &summary);
+    let kept: Vec<u64> = h.messages[cut..].iter().map(|held| held.seq).collect();
+    let seq = h.session.compaction_summary(&id, &summary, &reply.usage, &kept, &checkpoint);
+    h.session.compaction_end(&id, h.turn, false);
+    let tail = h.messages.split_off(cut);
+    *h.messages = vec![Held { seq, message: json!({"role": "user", "content": checkpoint}) }];
+    h.messages.extend(tail);
+    // The next request starts a new prompt with the checkpoint, so pruning the kept part costs
+    // no cache.
+    prune_from(&mut h, 1);
+    *h.last_prompt = 0;
+    *h.sent_len = 0;
+    Ok(Outcome::Summarized)
+}
+
+/// Asks for the summary with the same tools, model setting and history as the requests of the
+/// agent, so that the server can use its prompt cache. A model that still calls a tool gets a
+/// second request that forbids tools.
+async fn summarize(m: &Model<'_>, messages: &[Value], tools: &[Value], usage: &mut llm::Totals) -> anyhow::Result<llm::Reply> {
+    let mut body = llm::body(m.endpoint, m.entry, m.choice, messages, tools, Some(m.policy.1));
+    let reply = llm::complete(m.client, m.endpoint, &body).await?;
+    usage.add(&reply.usage);
+    if reply.calls.is_empty() {
+        return Ok(reply);
+    }
+    body["tool_choice"] = json!("none");
+    let reply = llm::complete(m.client, m.endpoint, &body).await?;
+    usage.add(&reply.usage);
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_long_result_keeps_its_head_and_tail() {
+        assert_eq!(prune(&"x".repeat(8192)), None);
+        let long: String = (0..10_000).map(|n| char::from(b'a' + (n % 26) as u8)).collect();
+        let cut = prune(&long).unwrap();
+        assert!(cut.starts_with(&long[..4096]) && cut.ends_with(&long[long.len() - 1024..]));
+        assert!(cut.contains(PRUNE_MARKER) && cut.chars().count() == 4096 + PRUNE_MARKER.len() + 1024);
+    }
+
+    #[test]
+    fn the_threshold_and_the_retained_part() {
+        // A window of 100000, 8192 reserved for the answer, 12500 headroom (one eighth).
+        assert_eq!(spec(100_000, 8192, 12_500), Spec { threshold: 79_308, retain: 14_689 });
+        assert_eq!(spec(262_144, 32_000, 32_768).threshold, 197_376);
+    }
+
+    #[test]
+    fn the_kept_part_starts_at_a_call_and_not_at_its_result() {
+        let held = |seq, role: &str, text: &str| Held { seq, message: json!({"role": role, "content": text}) };
+        let history = vec![held(1, "user", "task"), held(2, "assistant", &"a".repeat(400)), held(3, "tool", &"r".repeat(400)), held(4, "tool", "r")];
+        assert_eq!(first_kept(&history, 10), 4, "nothing fits: no message stays");
+        assert_eq!(first_kept(&history, 150), 4, "the results alone would lose their call");
+        assert_eq!(first_kept(&history, estimate(&history[1..])), 1, "all but the task fit");
+        for overflow in [
+            "the model server answered 400: This model's maximum context length is 32768 tokens",
+            "error: {\"code\": \"context_length_exceeded\"}",
+            "the request exceeds the available context size, try increasing it",
+            "The input (40000 tokens) is longer than the model's context length (32768 tokens).",
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            "Too many tokens in the input",
+            "input length and `max_tokens` exceed context limit: 197000 + 8192 > 200000",
+            "the conversation exceeds the model's context",
+            "Context overflow: the request exceeds the context",
+            "prompt is too long",
+            "Error: input is too long for this model",
+        ] {
+            assert!(is_overflow(overflow), "{overflow}");
+        }
+        for other in ["the model server answered 400: bad tool schema", "the model server sent an error: context deadline exceeded", "context canceled", "rate limit exceeded"] {
+            assert!(!is_overflow(other), "{other}");
+        }
+    }
+}

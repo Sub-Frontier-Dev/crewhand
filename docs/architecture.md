@@ -1,0 +1,54 @@
+# Architecture
+
+crewhand is one Rust crate: a library and the binary `crewhand`. This page shows how one turn runs and what each module is for. [AGENTS.md](../AGENTS.md) gives the rule for where new code goes.
+
+## The front door
+
+```
+crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
+```
+
+`cli.rs` builds a `worker::Setup`: the config, the work folder, the permission, the sandbox runner and extra extensions. Code that uses crewhand as a library builds one too. `worker::run` connects the MCP servers, adds the hooks of the config, builds the agent, runs one turn and gives a `worker::Outcome`. `worker::drive` runs it on a runtime of one thread, handles SIGTERM and SIGINT, and stops every child process at the end.
+
+## One turn
+
+`agent::Agent::run_turn` repeats steps until the model answers without a tool call:
+
+1. Deliver waiting notices, such as the end of a background job or of a helper.
+2. Compact the history if it is too long (`compact.rs`). Cut long tool results if that is enough. Otherwise summarize the older messages, with a request that looks like the last one so that the server can use its prompt cache.
+3. Send the request (`llm.rs`): the system prompt, the history and the tool schemas, streamed, with retries.
+4. Record the answer in the session (`session.rs`).
+5. Ask the `after_answer` hooks. An answer without calls ends the turn, unless a hook sends a message or helpers still run.
+6. For each tool call: the repeat guard (`repeat.rs`), the check of the arguments against the schema, the `before_tool` hooks, the tool, and the `after_tool` hooks. Calls that only read run at the same time. The results keep the order of the calls.
+
+## Modules
+
+| Module | Job |
+|---|---|
+| `cli.rs` | The command line and its exit statuses. |
+| `config.rs` | The config: every setting, its default and its check. |
+| `worker.rs` | The start of one worker, its outcome and the signals. |
+| `agent/` | The loop of one agent, its tool calls, its helpers and its system prompt. |
+| `hooks/` | The hook and extension traits, the hooks that run programs, and the built-in notes. |
+| `tools/` | The built-in tools. `kind.rs` is the one table of their names, access and schemas. |
+| `llm.rs` | The chat completions API: the request body and the stream. |
+| `session.rs` | The session file. See [sessions](sessions.md). |
+| `compact.rs` | Compaction of the history. |
+| `repeat.rs` | The guard against repeated identical calls. |
+| `process.rs` | Child processes in their own groups, with time limits. |
+| `prompts.rs` | The texts for the model, from the folder `prompts/`. |
+
+## Helpers
+
+A helper is another agent in the same process, with its own session, persona, model and folder. The main agent starts it with a `start_ROLE` tool. The helper runs as its own task, and its final answer comes back to the main agent as a notice. A continued session restores its helpers, and each waits for a message.
+
+## Tests
+
+- Unit tests sit at the end of each file.
+- `golden.rs` runs whole scenarios against a scripted model server and compares every request and session record with the files in `tests/golden`. These files must not change by accident. See [the golden transcripts guide](../.claude/skills/golden-transcripts/SKILL.md).
+- `tests/native.rs` runs the binary with a config, hooks and a command tool.
+
+## Known limits
+
+- A failed write of a session record is printed, and the turn goes on. On a full disk, a session cannot be continued from its last steps.
+- The library API is not stable before version 1. Pin a version if you use crewhand as a library.

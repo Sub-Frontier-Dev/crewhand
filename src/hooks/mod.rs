@@ -1,0 +1,296 @@
+//! The extension points of the agent loop: `before_tool` allows or denies a call, `after_tool`
+//! adds a note to a result, `after_answer` sends a message so that the agent goes on, and
+//! `compacted` hears of a compaction. An extension also adds tools.
+//!
+//! Each agent gets its own hooks from the extensions. The loop calls `Hooks`, which asks each hook
+//! in order.
+
+pub mod command;
+pub mod notes;
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::config::Config;
+use crate::tools::kind::Tool;
+
+pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A tool call as a hook sees it.
+pub struct Call<'a> {
+    pub name: &'a str,
+    /// The kind of the name, or None for a name of no kind.
+    pub tool: Option<&'a Tool>,
+    pub args: &'a Value,
+    pub cwd: &'a Path,
+    pub session_id: &'a str,
+}
+
+/// The result of a tool call.
+pub struct Done<'a> {
+    pub text: &'a str,
+    pub is_error: bool,
+    /// False for a call that the harness or a hook refused before the tool ran.
+    pub ran: bool,
+}
+
+/// What a note after a call needs to know of the agent.
+pub struct Facts {
+    pub last_prompt: u64,
+    pub window: u64,
+    pub elapsed: Duration,
+}
+
+/// An answer of the model.
+pub struct Answer<'a> {
+    pub text: &'a str,
+    pub cut_at_limit: bool,
+    /// The answer has tool calls, so the loop goes on anyway and a message is not used.
+    pub has_calls: bool,
+    pub cwd: &'a Path,
+    pub session_id: &'a str,
+}
+
+/// What an extension knows of the agent that it makes hooks for.
+pub struct AgentFacts<'a> {
+    pub work: &'a Path,
+    pub helper: bool,
+    /// The file tools see the /tmp of the commands.
+    pub tmp_mapped: bool,
+}
+
+/// One hook. Each method has a default that does nothing.
+pub trait Hook: Send + Sync {
+    /// Why the call must not run, or None if it may run.
+    fn before_tool<'a>(&'a self, _call: &'a Call<'a>) -> Pending<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn after_tool<'a>(&'a mut self, _call: &'a Call<'a>, _done: &'a Done<'a>, _facts: &'a Facts) -> Pending<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn after_answer<'a>(&'a mut self, _answer: &'a Answer<'a>) -> Pending<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+
+    fn compacted(&mut self) {}
+}
+
+/// A tool that an extension adds.
+pub trait ToolHandler: Send + Sync {
+    /// The schema of the tool for the model: name, description and parameters.
+    fn schema(&self) -> Value;
+
+    /// Runs one call. An error becomes a tool error for the model.
+    fn call<'a>(&'a mut self, call: &'a Call<'a>) -> Pending<'a, anyhow::Result<String>>;
+}
+
+/// A source of hooks and tools, asked once for each agent.
+pub trait Extension: Send + Sync {
+    fn hooks(&self, agent: &AgentFacts) -> Vec<Box<dyn Hook>>;
+
+    fn tools(&self, _agent: &AgentFacts) -> Vec<Box<dyn ToolHandler>> {
+        Vec::new()
+    }
+}
+
+/// The hooks and the tools that the config names: the command hooks, the command tools, and the
+/// built-in notes, in this order.
+pub struct FromConfig {
+    config: Config,
+}
+
+impl FromConfig {
+    pub fn new(config: &Config) -> FromConfig {
+        FromConfig { config: config.clone() }
+    }
+}
+
+impl Extension for FromConfig {
+    fn hooks(&self, agent: &AgentFacts) -> Vec<Box<dyn Hook>> {
+        let mut hooks: Vec<Box<dyn Hook>> = Vec::new();
+        for spec in self.config.hooks.iter().filter(|h| h.helpers || !agent.helper) {
+            hooks.push(Box::new(command::CommandHook::new(spec, agent.work, self.config.tool_output.file_bytes)));
+        }
+        hooks.extend(notes::from_config(&self.config.notes, &crate::prompts::Prompts::new(&self.config.prompts)));
+        hooks
+    }
+
+    fn tools(&self, agent: &AgentFacts) -> Vec<Box<dyn ToolHandler>> {
+        self.config
+            .tools
+            .iter()
+            .filter(|t| t.helpers || !agent.helper)
+            .map(|t| Box::new(command::CommandTool::new(t, agent.work, self.config.tool_output.file_bytes)) as Box<dyn ToolHandler>)
+            .collect()
+    }
+}
+
+pub struct Hooks {
+    hooks: Vec<Box<dyn Hook>>,
+    tools: Vec<Box<dyn ToolHandler>>,
+}
+
+impl Hooks {
+    /// The hooks and tools of the extensions for one agent, in the order of the extensions.
+    /// A tool whose name an earlier extension took is left out, with a warning, because the model
+    /// must see each name once. So is a tool whose name is no name of an added tool, such as that
+    /// of a built-in tool, because its calls would go to the other tool.
+    pub fn new(extensions: &[Arc<dyn Extension>], agent: &AgentFacts) -> Hooks {
+        let mut tools: Vec<Box<dyn ToolHandler>> = Vec::new();
+        for tool in extensions.iter().flat_map(|e| e.tools(agent)) {
+            let name = tool.schema()["name"].clone();
+            if !name.as_str().is_some_and(Tool::is_custom) {
+                eprintln!("crewhand: an extension adds a tool with the name {name}, which a built-in, MCP or helper tool has, or no name. It is left out.");
+                continue;
+            }
+            if tools.iter().any(|t| t.schema()["name"] == name) {
+                eprintln!("crewhand: two extensions add the tool {name}. The first one stays.");
+                continue;
+            }
+            tools.push(tool);
+        }
+        Hooks { hooks: extensions.iter().flat_map(|e| e.hooks(agent)).collect(), tools }
+    }
+
+    pub fn tool_schemas(&self) -> Vec<Value> {
+        self.tools.iter().map(|t| t.schema()).collect()
+    }
+
+    pub async fn before_tool(&self, call: &Call<'_>) -> Option<String> {
+        for hook in &self.hooks {
+            if let Some(reason) = hook.before_tool(call).await {
+                return Some(reason);
+            }
+        }
+        None
+    }
+
+    /// The result of a call with the note of each hook after it.
+    pub async fn after_tool(&mut self, call: &Call<'_>, mut text: String, is_error: bool, ran: bool, facts: &Facts) -> String {
+        for hook in &mut self.hooks {
+            let done = Done { text: &text, is_error, ran };
+            if let Some(note) = hook.after_tool(call, &done, facts).await {
+                text = format!("{text}\n\n{note}");
+            }
+        }
+        text
+    }
+
+    pub async fn after_answer(&mut self, answer: &Answer<'_>) -> Option<String> {
+        let mut first = None;
+        for hook in &mut self.hooks {
+            let message = hook.after_answer(answer).await;
+            if first.is_none() {
+                first = message;
+            }
+        }
+        first
+    }
+
+    pub fn compacted(&mut self) {
+        for hook in &mut self.hooks {
+            hook.compacted();
+        }
+    }
+
+    pub async fn call_tool(&mut self, call: &Call<'_>) -> Option<anyhow::Result<String>> {
+        let tool = self.tools.iter_mut().find(|t| t.schema()["name"] == call.name)?;
+        Some(tool.call(call).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Deny(&'static str);
+    impl Hook for Deny {
+        fn before_tool<'a>(&'a self, call: &'a Call<'a>) -> Pending<'a, Option<String>> {
+            Box::pin(async move { (call.name == self.0).then(|| format!("no {}", self.0)) })
+        }
+        fn after_tool<'a>(&'a mut self, _: &'a Call<'a>, done: &'a Done<'a>, _: &'a Facts) -> Pending<'a, Option<String>> {
+            Box::pin(async move { Some(format!("{} saw {}", self.0, done.text.len())) })
+        }
+        fn after_answer<'a>(&'a mut self, _: &'a Answer<'a>) -> Pending<'a, Option<String>> {
+            Box::pin(async move { Some(self.0.to_string()) })
+        }
+    }
+
+    struct Both;
+    impl Extension for Both {
+        fn hooks(&self, agent: &AgentFacts) -> Vec<Box<dyn Hook>> {
+            if agent.helper { vec![Box::new(Deny("write"))] } else { vec![Box::new(Deny("write")), Box::new(Deny("bash"))] }
+        }
+    }
+
+    struct Named(&'static str, &'static str);
+    impl ToolHandler for Named {
+        fn schema(&self) -> Value {
+            serde_json::json!({"name": self.0, "description": self.1})
+        }
+        fn call<'a>(&'a mut self, _: &'a Call<'a>) -> Pending<'a, anyhow::Result<String>> {
+            Box::pin(async move { Ok(self.1.to_string()) })
+        }
+    }
+    struct Gives(&'static str);
+    impl Extension for Gives {
+        fn hooks(&self, _: &AgentFacts) -> Vec<Box<dyn Hook>> {
+            Vec::new()
+        }
+        fn tools(&self, _: &AgentFacts) -> Vec<Box<dyn ToolHandler>> {
+            vec![Box::new(Named("ask", self.0))]
+        }
+    }
+    struct GivesNamed(&'static [&'static str]);
+    impl Extension for GivesNamed {
+        fn hooks(&self, _: &AgentFacts) -> Vec<Box<dyn Hook>> {
+            Vec::new()
+        }
+        fn tools(&self, _: &AgentFacts) -> Vec<Box<dyn ToolHandler>> {
+            self.0.iter().map(|name| Box::new(Named(name, name)) as Box<dyn ToolHandler>).collect()
+        }
+    }
+
+    #[test]
+    fn a_tool_with_the_name_of_another_kind_of_tool_is_left_out() {
+        let facts = AgentFacts { work: Path::new("/"), helper: false, tmp_mapped: false };
+        let names: &[&str] = &["bash", "", "mcp__x", "mcp__web__search", "start_coder", "ask", "read", "check"];
+        let hooks = Hooks::new(&[Arc::new(GivesNamed(names)) as Arc<dyn Extension>], &facts);
+        let kept: Vec<Value> = hooks.tool_schemas().iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(kept, [serde_json::json!("ask"), serde_json::json!("check")]);
+    }
+
+    #[tokio::test]
+    async fn a_tool_name_that_an_earlier_extension_took_is_left_out() {
+        let facts = AgentFacts { work: Path::new("/"), helper: false, tmp_mapped: false };
+        let mut hooks = Hooks::new(&[Arc::new(Gives("first")) as Arc<dyn Extension>, Arc::new(Gives("second"))], &facts);
+        assert_eq!(hooks.tool_schemas().len(), 1);
+        let call = Call { name: "ask", tool: None, args: &Value::Null, cwd: Path::new("/"), session_id: "s" };
+        assert_eq!(hooks.call_tool(&call).await.unwrap().unwrap(), "first");
+    }
+
+    #[tokio::test]
+    async fn hooks_run_in_order_and_the_first_denial_wins() {
+        let facts = AgentFacts { work: Path::new("/"), helper: false, tmp_mapped: false };
+        let mut hooks = Hooks::new(&[Arc::new(Both) as Arc<dyn Extension>], &facts);
+        let call = |name| Call { name, tool: None, args: &Value::Null, cwd: Path::new("/"), session_id: "s" };
+        assert_eq!(hooks.before_tool(&call("bash")).await.as_deref(), Some("no bash"));
+        assert_eq!(hooks.before_tool(&call("read")).await, None);
+        let facts_now = Facts { last_prompt: 0, window: 1, elapsed: Duration::ZERO };
+        // Each hook sees the text with the notes before it.
+        assert_eq!(hooks.after_tool(&call("read"), "ab".into(), false, true, &facts_now).await, "ab\n\nwrite saw 2\n\nbash saw 15");
+        let answer = Answer { text: "", cut_at_limit: false, has_calls: false, cwd: Path::new("/"), session_id: "s" };
+        assert_eq!(hooks.after_answer(&answer).await.as_deref(), Some("write"));
+        let helper = Hooks::new(&[Arc::new(Both) as Arc<dyn Extension>], &AgentFacts { helper: true, ..facts });
+        assert_eq!(helper.before_tool(&call("bash")).await, None);
+        assert!(hooks.call_tool(&call("nosuch")).await.is_none());
+        assert!(hooks.tool_schemas().is_empty());
+    }
+}

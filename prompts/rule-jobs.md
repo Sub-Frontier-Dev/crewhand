@@ -1,0 +1,1 @@
+A background job sends you a message when it ends. Do not wait for it with sleep. To wait for a line of a job that runs on, such as the ready line of a server, call job_output with wait_for. Collect each job that matters with job_output before your final answer.

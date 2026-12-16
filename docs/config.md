@@ -1,0 +1,201 @@
+# The config
+
+`crewhand run -c FILE` reads a config in YAML. JSON works too. You can give several `-c` files. They merge in order: maps merge key by key, and every other value, lists too, replaces the one before.
+
+An unknown field is an error, so a typo never turns into a default. [examples/crewhand.yaml](../examples/crewhand.yaml) is a whole example.
+
+## The smallest config
+
+Only two settings are required:
+
+```yaml
+endpoint:
+  base_url: http://127.0.0.1:8000/v1
+agent:
+  model: my-model
+```
+
+Most people also set these:
+
+| Setting | Why |
+|---|---|
+| `endpoint.api_key_env` | The key of a cloud server. |
+| `agent.persona` | Tells the agent who it is and how to work. |
+| `agent.effort` | The thinking level of the model. |
+| `models` | The context window of your model, so that compaction starts at the right time. |
+| `permission` | `read-only` for a worker that must not change files. |
+| `helpers` | Roles that the main agent can start. |
+| `hooks` | Programs that guard or steer the worker. See [hooks](hooks.md). |
+
+## Paths
+
+A relative path in the config starts in the folder where `crewhand run` starts, not in `--cwd`. This holds for the path of a program too, if it has a `/` in it. `~/` names the home folder.
+
+Exceptions: `skills.project` is relative to the project. `sandbox.own_places`, `sandbox.hidden` and `sandbox.shown` must be full paths.
+
+## endpoint
+
+The model server. It must offer `POST {base_url}/chat/completions` with streaming.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `base_url` | (required) | The URL before `/chat/completions`, such as `http://127.0.0.1:8000/v1`. |
+| `api_key_env` | none | The environment variable that holds the API key. It is sent as `Authorization: Bearer KEY`. An empty value sends no key. Do not also set an `Authorization` header. |
+| `headers` | none | More HTTP headers, as a map. |
+| `idle_timeout_ms` | 300000 | How long the server may send nothing before the try counts as failed. |
+| `parallel` | 16 | How many requests the server serves at once. If more agents run, they take turns by whole turns, so that each keeps its prompt cache. Use 1 for a server with one request slot. |
+| `retry.max` | 3 | More tries after an error that can pass: no connection, a broken stream, 429 or 5xx. |
+| `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. |
+| `thinking_budget.field`, `thinking_budget.by_effort` | none | A request field that gets a token budget for each thinking level. |
+| `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
+| `session_header` | none | A header that carries the session id, for servers that route by session. Each agent sends its own. |
+| `name` | `default` | The name of the server in the session records. |
+
+## endpoints
+
+More model servers. It is a list with the fields of `endpoint`. Each entry needs its own `name`. A model uses one of them through its field `endpoint`. A model without one uses the main endpoint.
+
+## models
+
+What crewhand knows about each model. A model that is not listed gets a window of 131072 tokens and no other limit.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `id` | | The model name that the server knows. |
+| `context_window` | 131072 | The size of the context in tokens. Compaction and the context note use it. |
+| `max_tokens` | none | The most tokens of one answer. |
+| `efforts` | none | Maps a thinking level to the `reasoning_effort` word of the server. `null` sends no word. Without a map, the level is sent as it is. |
+| `images` | false | The model takes images, so the agent gets the tool `read_image`. |
+| `compaction.headroom_tokens` | an eighth of the window, from 6144 to 65536 | Tokens that stay free below the window, besides the answer. |
+| `compaction.summary_max_tokens` | 8192 | The most tokens of a summary. |
+| `compaction.end_above_tokens` | none | At the end of a turn, a longer history is compacted at once, while the server still has its prompt cache. Set it for a turn that a long pause follows. |
+| `reasoning_history` | `keep` | `keep` sends the reasoning of earlier answers back. `drop` leaves it out. The session records it either way. |
+| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. |
+| `endpoint` | the main endpoint | The `name` of one of `endpoints`. |
+
+Compaction starts at the smaller of 80% of the window, and the window minus the answer and the headroom. First it cuts long tool results. If that is not enough, a summary replaces the older messages.
+
+## agent
+
+| Field | Default | Meaning |
+|---|---|---|
+| `model` | (required) | The model of the main agent. `crewhand run --model` replaces it. |
+| `effort` | none | The thinking level. `crewhand run --effort` replaces it. |
+| `persona` | empty | Text at the start of the system prompt. |
+| `skill_dirs` | none | More skill folders for this agent. |
+| `write`, `edit` | true | Whether the agent gets the tools `write` and `edit`. |
+
+## permission
+
+`workspace-write` (the default): commands and file tools can write in the work folder and in the `/tmp` of the commands.
+
+`read-only`: they cannot change files. Each command still gets an empty `/tmp` for scratch files. `crewhand run --read-only` sets it.
+
+With the runner `unsandboxed`, nothing holds a command to this rule.
+
+## helpers
+
+The main agent can start helpers. A helper is an agent in the same process with its own session and context. Its final answer comes back to the main agent as a message.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `max_active` | 4 | The most helpers that run at once. |
+| `control_tools` | true | The main agent also gets `wait_agent`, `list_agents` and `send_message`. |
+| `roles[].tool` | | The tool that starts this role. It must start with `start_`. |
+| `roles[].model`, `roles[].effort` | those of the main agent | The model of the helper. |
+| `roles[].persona` | that of the main agent | The persona of the helper. |
+| `roles[].hide_tools` | none | Tools that the helper does not get, by the start of their names. A helper never gets the start tools. |
+| `roles[].skill_dirs` | none | The skill folders of the helper, in place of those of the main agent. |
+
+## mcp
+
+A list of MCP servers. Their tools appear as `mcp__NAME__TOOL`. A server that offers resources also adds `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `name` | | The name in the tool names. It must not contain `__`. |
+| `url` | | A server over streamable HTTP. |
+| `headers` | none | HTTP headers for it. |
+| `bearer_env` | none | The variable that holds a token for `Authorization: Bearer TOKEN`. An unset or empty variable sends no header. It needs `url`. |
+| `command` | | A server over stdio: the program and its arguments. Give `url` or `command`. |
+| `timeout_ms` | 120000 | The time limit of one call. |
+
+## sandbox
+
+See [isolation](isolation.md) for what the sandbox protects and what it does not.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `runner` | `auto` | `auto`: bwrap if it works, else no command runs. `bwrap`: the worker does not start without bwrap. `unsandboxed`: no sandbox. A list: a program that takes the arguments of bwrap, such as a wrapper. |
+| `failure_signatures` | none | Texts in the output of a command that mean the sandbox failed, not the command. |
+| `tmp_dir` | none | A folder that the runner binds to `/tmp` for the commands. The file tools map `/tmp` to it, so that both see the same files. |
+| `var_tmp_dir` | none | The same for `/var/tmp`. |
+| `own_places` | none | Folders under `/tmp` or `/var/tmp` that the commands see at their own place. Full paths. |
+| `hidden` | none | Folders that the runner hides from the commands. The file tools hide them too. It needs a runner program that really hides them. Full paths. |
+| `shown` | none | Folders inside hidden ones that the sandbox shows. Full paths. |
+
+## skills and instructions
+
+| Field | Default | Meaning |
+|---|---|---|
+| `skills.project` | `[.agents/skills]` | Skill folders relative to the root of the project. The root is the git repository, else the work folder. |
+| `skills.global` | `[~/.agents/skills]` | Skill folders outside the project. |
+| `instructions.global` | `[~/.agents/AGENTS.md]` | Instruction files that go to the model first. |
+| `instructions.names` | `AGENTS.md`, `CLAUDE.md`, `AGENTS.local.md`, `CLAUDE.local.md` | Instruction files in each folder from the project root down to the work folder. |
+
+A skill is a folder with a `SKILL.md` file. The file starts with YAML front matter that holds `name` and `description`. The model sees the list of skills and loads one with the tool `skill`.
+
+## sessions
+
+| Field | Default | Meaning |
+|---|---|---|
+| `sessions.dir` | `$XDG_STATE_HOME/crewhand/sessions`, else `~/.local/state/crewhand/sessions` | The folder of the session files. See [sessions](sessions.md). |
+
+## notes
+
+| Field | Default | Meaning |
+|---|---|---|
+| `time_after_secs` | none | After this many seconds of work, one note on the time. |
+| `context` | false | A note when the context passes 50, 70 and 85 percent of the window. |
+| `continue_after_limit.row`, `.times` | off. With `{}`: 2, 8 | When an answer stops at the length limit, a message asks the model to go on. At most `row` times in a row and `times` times in one task. |
+
+## limits
+
+| Field | Default | Meaning |
+|---|---|---|
+| `malformed_in_row` | 3 | A tool call whose arguments are not JSON gets a tool error. After this many such answers in a row, the turn ends with the status `malformed`. 0 ends it at the first one. |
+| `turn_timeout_secs` | none | The most seconds of one turn. After that, the turn stops as at SIGTERM. The status is `timed_out`, and the exit status is 124. |
+
+## tool_output
+
+A long tool output is kept whole in a file, and the model gets a digest: the first lines, the lines from the middle that look like a failure, the last lines, and the path of the file. The model can search the file with `grep` or read it in parts.
+
+An output whose digest would not save at least half of it reaches the model whole. The digest applies to `bash`, `job_output`, `grep`, `glob`, MCP tools and the tools of programs.
+
+The files go to `crewhand-out/` in the `/tmp` of the worker. The commands and the file tools both see them there. crewhand removes the folder at its end.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `inline_bytes` | 64000 | Output up to this size reaches the model as it is. From 1024 to 64000. |
+| `head_lines`, `tail_lines` | 25, 25 | The first and the last lines in a digest. |
+| `match_lines` | 20 | The most lines from the middle in a digest. |
+| `match_patterns` | error, fail, fatal, panic, exception, traceback, assert | Regular expressions, without case, for the lines from the middle. |
+| `line_chars` | 240 | The most characters of one line in a digest. |
+| `file_bytes` | 33554432 | The most bytes of one kept file. |
+| `read_bytes` | 0 | A `read` without `limit` gives the lines of the first this many bytes, and says how to read on. `whole: true` reads it all. 0 reads up to the 2000 lines of the tool. |
+
+## hooks and tools
+
+Programs that run at points of the loop, and tools that programs run. See [hooks](hooks.md).
+
+## prompts
+
+A map from the name of a text in `prompts/` to a text that replaces it:
+
+```yaml
+prompts:
+  rule-facts: Check each fact of your final answer in a file or a command output of this session.
+  note-time: "You have worked {minutes} minutes. Finish the current step, then report."
+```
+
+A replacement must use the same `{placeholders}` as the text it replaces. An unknown name is an error that lists the valid names.

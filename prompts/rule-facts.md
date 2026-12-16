@@ -1,0 +1,1 @@
+Check each fact of your final answer before you give it: in a file, a command output or a page that you read in this session. Do not state a class, a method, a default value or a version of a library from memory. If you could not check a fact, say so.

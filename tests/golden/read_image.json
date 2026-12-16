@@ -1,0 +1,1426 @@
+{
+  "answers_file": "",
+  "requests": {
+    "lead": [
+      {
+        "max_completion_tokens": 1000,
+        "messages": [
+          {
+            "content": "You are an AI agent that works with tools.\n\nYou are a coder.\n\nCheck the `[exit code: N]` line of each bash result. Look into a failure before you go on.\n\nRead files with `read`, not with cat, head, tail or sed. To read several files, give them all in one `read` call with `paths`.\n\nRead a file before you change it. Use `edit` for a small change and `write` for a new file.\n\nFind files with `glob` and search their text with `grep`, not with find, grep or rg in bash.\n\nTool calls in one answer that only read (read, glob, grep, MCP lookups) run at the same time. Put independent reads into one answer.\n\nCheck each fact of your final answer before you give it: in a file, a command output, the code index or a page that you read in this session. Do not state a class, a method, a default value or a version of a library from memory. If you could not check a fact, say so.\n\nA background job sends you a message when it ends. Do not wait for it with sleep. To wait for a line of a job that runs on, such as the ready line of a server, call job_output with wait_for. Collect each job that matters with job_output before your final answer.",
+            "role": "system"
+          },
+          {
+            "content": "The task.",
+            "role": "user"
+          },
+          {
+            "content": "<system-reminder>\nThe following information describes your current session:\n\nCurrent working directory: \"<ROOT>/work\".\n\nCurrent file policy: workspace-write. Commands and file tools can write in the work folder \"<ROOT>/work\" and in /tmp. Other places are read-only.\n\nApproval prompts are disabled in this session: actions that require approval are rejected automatically. Do not ask for a wider sandbox.\n</system-reminder>",
+            "role": "user"
+          },
+          {
+            "content": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.\n</system-reminder>",
+            "role": "user"
+          }
+        ],
+        "model": "m",
+        "store": false,
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "function": {
+              "description": "Run a bash command in the sandbox. Returns its output (if long: its start, lines that look like a failure, its end and the file that keeps it whole) and `[exit code: N]` when it fails. Each call starts a new shell: use `workdir`, not `cd`. A command that runs past `timeoutMs` keeps running as a background job.",
+              "name": "bash",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "description": "The command.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What it does, in 5 to 10 words.",
+                    "type": "string"
+                  },
+                  "run_in_background": {
+                    "description": "Return a job id at once.",
+                    "type": "boolean"
+                  },
+                  "timeoutMs": {
+                    "description": "Default 120000, at most 600000.",
+                    "type": "number"
+                  },
+                  "workdir": {
+                    "description": "Folder to run in. Default: the current folder.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Replace an exact text in a file. `old_string` must occur once, or set `replace_all`. Read the file first.",
+              "name": "edit",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "The file.",
+                    "type": "string"
+                  },
+                  "new_string": {
+                    "description": "The new text. Empty deletes.",
+                    "type": "string"
+                  },
+                  "old_string": {
+                    "description": "The exact text to replace.",
+                    "type": "string"
+                  },
+                  "replace_all": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "file_path",
+                  "old_string",
+                  "new_string"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Find files by name pattern, such as `**/*.ts` or `src/*.kt`. A pattern without `/` matches at any depth. Newest first.",
+              "name": "glob",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "description": "Folder to search. Default: the current folder.",
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "description": "The pattern.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Search file contents with a regular expression. Returns matching lines with line numbers, grouped by file.",
+              "name": "grep",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "include": {
+                    "description": "File name filter, such as `*.ts`.",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "File or folder. Default: the current folder.",
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "description": "The regular expression.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Stop a background job.",
+              "name": "job_kill",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "job_id": {
+                    "description": "The job id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Why.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "job_id"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "List the background jobs.",
+              "name": "job_list",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Read the output of a background job. With `wait`, wait for its end.",
+              "name": "job_output",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "job_id": {
+                    "description": "The job id.",
+                    "type": "string"
+                  },
+                  "timeout_ms": {
+                    "description": "Most time to wait. Default 30000.",
+                    "type": "number"
+                  },
+                  "wait": {
+                    "type": "boolean"
+                  },
+                  "wait_for": {
+                    "description": "A regex: wait until a new output line matches it, or the job ends.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "job_id"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Read text files with line numbers. Give `file_path` for one file, or `paths` for up to 16 files at once. Use offset and limit for a part of a long file.",
+              "name": "read",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "One file.",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "description": "Most lines. Default 2000.",
+                    "type": "number"
+                  },
+                  "offset": {
+                    "description": "First line, from 1.",
+                    "type": "number"
+                  },
+                  "paths": {
+                    "description": "Several files, each from its start.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "whole": {
+                    "description": "All of a long file. Only when you need every line.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Look at a PNG, JPEG, WebP or GIF file.",
+              "name": "read_image",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "The image file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file_path"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Load a skill from the list of skills.",
+              "name": "skill",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "description": "The skill name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Write your task list. Each call replaces the whole list.",
+              "name": "todo_write",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "todos": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "content": {
+                          "description": "The task.",
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "in_progress",
+                            "completed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "content",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "todos"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Show the current folder, or change it with `cd`. Relative paths of all tools start there.",
+              "name": "working_directory",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "cd": {
+                    "description": "Folder to enter. Omit to show the current one.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Write a whole file. Read a file before you replace it. For a small change, use edit.",
+              "name": "write",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "description": "The whole new text.",
+                    "type": "string"
+                  },
+                  "file_path": {
+                    "description": "The file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file_path",
+                  "content"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "max_completion_tokens": 1000,
+        "messages": [
+          {
+            "content": "You are an AI agent that works with tools.\n\nYou are a coder.\n\nCheck the `[exit code: N]` line of each bash result. Look into a failure before you go on.\n\nRead files with `read`, not with cat, head, tail or sed. To read several files, give them all in one `read` call with `paths`.\n\nRead a file before you change it. Use `edit` for a small change and `write` for a new file.\n\nFind files with `glob` and search their text with `grep`, not with find, grep or rg in bash.\n\nTool calls in one answer that only read (read, glob, grep, MCP lookups) run at the same time. Put independent reads into one answer.\n\nCheck each fact of your final answer before you give it: in a file, a command output, the code index or a page that you read in this session. Do not state a class, a method, a default value or a version of a library from memory. If you could not check a fact, say so.\n\nA background job sends you a message when it ends. Do not wait for it with sleep. To wait for a line of a job that runs on, such as the ready line of a server, call job_output with wait_for. Collect each job that matters with job_output before your final answer.",
+            "role": "system"
+          },
+          {
+            "content": "The task.",
+            "role": "user"
+          },
+          {
+            "content": "<system-reminder>\nThe following information describes your current session:\n\nCurrent working directory: \"<ROOT>/work\".\n\nCurrent file policy: workspace-write. Commands and file tools can write in the work folder \"<ROOT>/work\" and in /tmp. Other places are read-only.\n\nApproval prompts are disabled in this session: actions that require approval are rejected automatically. Do not ask for a wider sandbox.\n</system-reminder>",
+            "role": "user"
+          },
+          {
+            "content": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.\n</system-reminder>",
+            "role": "user"
+          },
+          {
+            "content": null,
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "function": {
+                  "arguments": "{\"file_path\":\"img.png\"}",
+                  "name": "read_image"
+                },
+                "id": "c0-0",
+                "type": "function"
+              },
+              {
+                "function": {
+                  "arguments": "{\"file_path\":\"a.txt\"}",
+                  "name": "read_image"
+                },
+                "id": "c0-1",
+                "type": "function"
+              }
+            ]
+          },
+          {
+            "content": "The image <ROOT>/work/img.png (image/png, 14 bytes) follows in the next message.",
+            "role": "tool",
+            "tool_call_id": "c0-0"
+          },
+          {
+            "content": "Error: \"<ROOT>/work/a.txt\" is not a PNG, JPEG, WebP or GIF image",
+            "role": "tool",
+            "tool_call_id": "c0-1"
+          },
+          {
+            "content": [
+              {
+                "text": "The image of read_image:",
+                "type": "text"
+              },
+              {
+                "image_url": {
+                  "url": "data:image/png;base64,iVBORw0KGgpQSVhFTFM="
+                },
+                "type": "image_url"
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "model": "m",
+        "store": false,
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "function": {
+              "description": "Run a bash command in the sandbox. Returns its output (if long: its start, lines that look like a failure, its end and the file that keeps it whole) and `[exit code: N]` when it fails. Each call starts a new shell: use `workdir`, not `cd`. A command that runs past `timeoutMs` keeps running as a background job.",
+              "name": "bash",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "description": "The command.",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "What it does, in 5 to 10 words.",
+                    "type": "string"
+                  },
+                  "run_in_background": {
+                    "description": "Return a job id at once.",
+                    "type": "boolean"
+                  },
+                  "timeoutMs": {
+                    "description": "Default 120000, at most 600000.",
+                    "type": "number"
+                  },
+                  "workdir": {
+                    "description": "Folder to run in. Default: the current folder.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "command"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Replace an exact text in a file. `old_string` must occur once, or set `replace_all`. Read the file first.",
+              "name": "edit",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "The file.",
+                    "type": "string"
+                  },
+                  "new_string": {
+                    "description": "The new text. Empty deletes.",
+                    "type": "string"
+                  },
+                  "old_string": {
+                    "description": "The exact text to replace.",
+                    "type": "string"
+                  },
+                  "replace_all": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "file_path",
+                  "old_string",
+                  "new_string"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Find files by name pattern, such as `**/*.ts` or `src/*.kt`. A pattern without `/` matches at any depth. Newest first.",
+              "name": "glob",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "description": "Folder to search. Default: the current folder.",
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "description": "The pattern.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Search file contents with a regular expression. Returns matching lines with line numbers, grouped by file.",
+              "name": "grep",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "include": {
+                    "description": "File name filter, such as `*.ts`.",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "File or folder. Default: the current folder.",
+                    "type": "string"
+                  },
+                  "pattern": {
+                    "description": "The regular expression.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Stop a background job.",
+              "name": "job_kill",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "job_id": {
+                    "description": "The job id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Why.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "job_id"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "List the background jobs.",
+              "name": "job_list",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Read the output of a background job. With `wait`, wait for its end.",
+              "name": "job_output",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "job_id": {
+                    "description": "The job id.",
+                    "type": "string"
+                  },
+                  "timeout_ms": {
+                    "description": "Most time to wait. Default 30000.",
+                    "type": "number"
+                  },
+                  "wait": {
+                    "type": "boolean"
+                  },
+                  "wait_for": {
+                    "description": "A regex: wait until a new output line matches it, or the job ends.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "job_id"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Read text files with line numbers. Give `file_path` for one file, or `paths` for up to 16 files at once. Use offset and limit for a part of a long file.",
+              "name": "read",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "One file.",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "description": "Most lines. Default 2000.",
+                    "type": "number"
+                  },
+                  "offset": {
+                    "description": "First line, from 1.",
+                    "type": "number"
+                  },
+                  "paths": {
+                    "description": "Several files, each from its start.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 16,
+                    "type": "array"
+                  },
+                  "whole": {
+                    "description": "All of a long file. Only when you need every line.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Look at a PNG, JPEG, WebP or GIF file.",
+              "name": "read_image",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "The image file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file_path"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Load a skill from the list of skills.",
+              "name": "skill",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "description": "The skill name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Write your task list. Each call replaces the whole list.",
+              "name": "todo_write",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "todos": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "content": {
+                          "description": "The task.",
+                          "type": "string"
+                        },
+                        "status": {
+                          "enum": [
+                            "pending",
+                            "in_progress",
+                            "completed"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "content",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "todos"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Show the current folder, or change it with `cd`. Relative paths of all tools start there.",
+              "name": "working_directory",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "cd": {
+                    "description": "Folder to enter. Omit to show the current one.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "description": "Write a whole file. Read a file before you replace it. For a small change, use edit.",
+              "name": "write",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "description": "The whole new text.",
+                    "type": "string"
+                  },
+                  "file_path": {
+                    "description": "The file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file_path",
+                  "content"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "function"
+          }
+        ]
+      }
+    ]
+  },
+  "results": [
+    {
+      "exit": 0,
+      "report": "done"
+    }
+  ],
+  "sessions": [
+    [
+      {
+        "createdAt": 0,
+        "cwd": "<ROOT>/work",
+        "delegationDepth": 0,
+        "id": "session-<UUID>",
+        "isSeeded": false,
+        "type": "session",
+        "version": 4
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "You are an AI agent that works with tools.\n\nYou are a coder.\n\nCheck the `[exit code: N]` line of each bash result. Look into a failure before you go on.\n\nRead files with `read`, not with cat, head, tail or sed. To read several files, give them all in one `read` call with `paths`.\n\nRead a file before you change it. Use `edit` for a small change and `write` for a new file.\n\nFind files with `glob` and search their text with `grep`, not with find, grep or rg in bash.\n\nTool calls in one answer that only read (read, glob, grep, MCP lookups) run at the same time. Put independent reads into one answer.\n\nCheck each fact of your final answer before you give it: in a file, a command output, the code index or a page that you read in this session. Do not state a class, a method, a default value or a version of a library from memory. If you could not check a fact, say so.\n\nA background job sends you a message when it ends. Do not wait for it with sleep. To wait for a line of a job that runs on, such as the ready line of a server, call job_output with wait_for. Collect each job that matters with job_output before your final answer.",
+                "type": "text"
+              }
+            ],
+            "role": "system"
+          },
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 0,
+        "time": 0,
+        "type": "system/message"
+      },
+      {
+        "data": {
+          "content": [
+            {
+              "text": "The task.",
+              "type": "text"
+            }
+          ],
+          "role": "user",
+          "source": {
+            "kind": "user"
+          }
+        },
+        "seq": 1,
+        "time": 0,
+        "type": "user/message"
+      },
+      {
+        "data": {
+          "content": [
+            {
+              "text": "<system-reminder>\nThe following information describes your current session:\n\nCurrent working directory: \"<ROOT>/work\".\n\nCurrent file policy: workspace-write. Commands and file tools can write in the work folder \"<ROOT>/work\" and in /tmp. Other places are read-only.\n\nApproval prompts are disabled in this session: actions that require approval are rejected automatically. Do not ask for a wider sandbox.\n</system-reminder>",
+              "type": "text"
+            }
+          ],
+          "role": "user",
+          "source": {
+            "kind": "runtime-context"
+          }
+        },
+        "seq": 2,
+        "time": 0,
+        "type": "user/message"
+      },
+      {
+        "data": {
+          "content": [
+            {
+              "text": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.\n</system-reminder>",
+              "type": "text"
+            }
+          ],
+          "role": "user",
+          "source": {
+            "kind": "skill-catalog"
+          }
+        },
+        "seq": 3,
+        "time": 0,
+        "type": "user/message"
+      },
+      {
+        "data": {
+          "turn": 1
+        },
+        "seq": 4,
+        "time": 0,
+        "type": "turn/start"
+      },
+      {
+        "data": {
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 5,
+        "time": 0,
+        "type": "step/start"
+      },
+      {
+        "data": {
+          "header": {
+            "config": {
+              "maxTokens": 1000,
+              "model": "m",
+              "provider": "router",
+              "reasoningEffort": null
+            },
+            "tools": [
+              {
+                "description": "Run a bash command in the sandbox. Returns its output (if long: its start, lines that look like a failure, its end and the file that keeps it whole) and `[exit code: N]` when it fails. Each call starts a new shell: use `workdir`, not `cd`. A command that runs past `timeoutMs` keeps running as a background job.",
+                "name": "bash",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "description": "The command.",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "What it does, in 5 to 10 words.",
+                      "type": "string"
+                    },
+                    "run_in_background": {
+                      "description": "Return a job id at once.",
+                      "type": "boolean"
+                    },
+                    "timeoutMs": {
+                      "description": "Default 120000, at most 600000.",
+                      "type": "number"
+                    },
+                    "workdir": {
+                      "description": "Folder to run in. Default: the current folder.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "command"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Replace an exact text in a file. `old_string` must occur once, or set `replace_all`. Read the file first.",
+                "name": "edit",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file_path": {
+                      "description": "The file.",
+                      "type": "string"
+                    },
+                    "new_string": {
+                      "description": "The new text. Empty deletes.",
+                      "type": "string"
+                    },
+                    "old_string": {
+                      "description": "The exact text to replace.",
+                      "type": "string"
+                    },
+                    "replace_all": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "file_path",
+                    "old_string",
+                    "new_string"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Find files by name pattern, such as `**/*.ts` or `src/*.kt`. A pattern without `/` matches at any depth. Newest first.",
+                "name": "glob",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "description": "Folder to search. Default: the current folder.",
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "description": "The pattern.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Search file contents with a regular expression. Returns matching lines with line numbers, grouped by file.",
+                "name": "grep",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "include": {
+                      "description": "File name filter, such as `*.ts`.",
+                      "type": "string"
+                    },
+                    "path": {
+                      "description": "File or folder. Default: the current folder.",
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "description": "The regular expression.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Stop a background job.",
+                "name": "job_kill",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "job_id": {
+                      "description": "The job id.",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "description": "Why.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "job_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "List the background jobs.",
+                "name": "job_list",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {},
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Read the output of a background job. With `wait`, wait for its end.",
+                "name": "job_output",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "job_id": {
+                      "description": "The job id.",
+                      "type": "string"
+                    },
+                    "timeout_ms": {
+                      "description": "Most time to wait. Default 30000.",
+                      "type": "number"
+                    },
+                    "wait": {
+                      "type": "boolean"
+                    },
+                    "wait_for": {
+                      "description": "A regex: wait until a new output line matches it, or the job ends.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "job_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Read text files with line numbers. Give `file_path` for one file, or `paths` for up to 16 files at once. Use offset and limit for a part of a long file.",
+                "name": "read",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file_path": {
+                      "description": "One file.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Most lines. Default 2000.",
+                      "type": "number"
+                    },
+                    "offset": {
+                      "description": "First line, from 1.",
+                      "type": "number"
+                    },
+                    "paths": {
+                      "description": "Several files, each from its start.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 16,
+                      "type": "array"
+                    },
+                    "whole": {
+                      "description": "All of a long file. Only when you need every line.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Look at a PNG, JPEG, WebP or GIF file.",
+                "name": "read_image",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file_path": {
+                      "description": "The image file.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "file_path"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Load a skill from the list of skills.",
+                "name": "skill",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "description": "The skill name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Write your task list. Each call replaces the whole list.",
+                "name": "todo_write",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "todos": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "content": {
+                            "description": "The task.",
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "pending",
+                              "in_progress",
+                              "completed"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "content",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "todos"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Show the current folder, or change it with `cd`. Relative paths of all tools start there.",
+                "name": "working_directory",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cd": {
+                      "description": "Folder to enter. Omit to show the current one.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Write a whole file. Read a file before you replace it. For a small change, use edit.",
+                "name": "write",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "content": {
+                      "description": "The whole new text.",
+                      "type": "string"
+                    },
+                    "file_path": {
+                      "description": "The file.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "file_path",
+                    "content"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        },
+        "seq": 6,
+        "time": 0,
+        "type": "request/header"
+      },
+      {
+        "data": {
+          "contextWindow": 100000,
+          "model": "m",
+          "provider": "router"
+        },
+        "seq": 7,
+        "time": 0,
+        "type": "request/context"
+      },
+      {
+        "data": {
+          "finishReason": "tool_calls",
+          "message": {
+            "content": [
+              {
+                "arguments": "{\"file_path\":\"img.png\"}",
+                "id": "c0-0",
+                "name": "read_image",
+                "type": "tool-call"
+              },
+              {
+                "arguments": "{\"file_path\":\"a.txt\"}",
+                "id": "c0-1",
+                "name": "read_image",
+                "type": "tool-call"
+              }
+            ],
+            "role": "assistant"
+          },
+          "reasoningField": "",
+          "step": 1,
+          "turn": 1,
+          "usage": {
+            "cacheReadTokens": 0,
+            "inputTokens": 10,
+            "outputTokens": 3
+          }
+        },
+        "seq": 8,
+        "time": 0,
+        "type": "assistant/message"
+      },
+      {
+        "data": {
+          "arguments": "{\"file_path\":\"img.png\"}",
+          "callId": "c0-0",
+          "name": "read_image",
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 9,
+        "time": 0,
+        "type": "tool/call"
+      },
+      {
+        "data": {
+          "arguments": "{\"file_path\":\"a.txt\"}",
+          "callId": "c0-1",
+          "name": "read_image",
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 10,
+        "time": 0,
+        "type": "tool/call"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "The image <ROOT>/work/img.png (image/png, 14 bytes) follows in the next message.",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "role": "tool",
+            "toolCallId": "c0-0"
+          },
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 11,
+        "time": 0,
+        "type": "tool/result"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "Error: \"<ROOT>/work/a.txt\" is not a PNG, JPEG, WebP or GIF image",
+                "type": "text"
+              }
+            ],
+            "isError": true,
+            "role": "tool",
+            "toolCallId": "c0-1"
+          },
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 12,
+        "time": 0,
+        "type": "tool/result"
+      },
+      {
+        "data": {
+          "content": [
+            {
+              "text": "[an image of read_image]",
+              "type": "text"
+            }
+          ],
+          "role": "user",
+          "source": {
+            "kind": "image"
+          }
+        },
+        "seq": 13,
+        "time": 0,
+        "type": "user/message"
+      },
+      {
+        "data": {
+          "step": 1,
+          "turn": 1
+        },
+        "seq": 14,
+        "time": 0,
+        "type": "step/end"
+      },
+      {
+        "data": {
+          "step": 2,
+          "turn": 1
+        },
+        "seq": 15,
+        "time": 0,
+        "type": "step/start"
+      },
+      {
+        "data": {
+          "finishReason": "stop",
+          "message": {
+            "content": [
+              {
+                "text": "done",
+                "type": "text"
+              }
+            ],
+            "role": "assistant"
+          },
+          "reasoningField": "",
+          "step": 2,
+          "turn": 1,
+          "usage": {
+            "cacheReadTokens": 0,
+            "inputTokens": 10,
+            "outputTokens": 3
+          }
+        },
+        "seq": 16,
+        "time": 0,
+        "type": "assistant/message"
+      },
+      {
+        "data": {
+          "step": 2,
+          "turn": 1
+        },
+        "seq": 17,
+        "time": 0,
+        "type": "step/end"
+      },
+      {
+        "data": {
+          "reason": {
+            "kind": "completed"
+          },
+          "turn": 1
+        },
+        "seq": 18,
+        "time": 0,
+        "type": "turn/end"
+      }
+    ]
+  ]
+}

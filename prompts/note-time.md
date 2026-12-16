@@ -1,0 +1,1 @@
+Time note: you have worked about {minutes} minutes, the planned time of your role. This is no request to hurry. Keep the quality of your work and finish your task. If you are stuck, say so in your report.

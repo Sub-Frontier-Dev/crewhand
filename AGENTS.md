@@ -1,0 +1,104 @@
+# Instructions for agents
+
+If a file `AGENTS.local.md` exists in this folder, read it first. It is not part of the repository.
+
+## About this repository
+
+crewhand is a small headless worker harness. A worker is one agent that does one task: it asks a model over the OpenAI chat completions API, runs the tools that the model calls, and gives its report. Any program can start workers: a script, a CI job or an orchestrator. crewhand knows no orchestrator in its core.
+
+One orchestrator, `scratchcrew` of the repository `scratchcrew`, starts each worker with `crewhand run` and a native config that it writes. Its rules run as programs of that config: a `before_tool` hook, an `after_tool` hook and command tools.
+
+Read `docs/architecture.md` before you change the loop, the hooks or the config.
+
+The goal of every change is a mechanism that prevents a class of failures. A patch for the one case that a run showed is not the goal.
+
+## Skills for this repository
+
+Read the skill before the work that it names. The skills are in `.claude/skills`. Claude Code loads them by name. Other agents read the file.
+
+| Before you | Read |
+|---|---|
+| write or review Rust | `.claude/skills/rust/SKILL.md` |
+| fix a bug from a test, a review or a run | `.claude/skills/fixing-bugs/SKILL.md` |
+| add or change a built-in tool | `.claude/skills/adding-a-tool/SKILL.md` |
+| add a hook event, a config field or a text for the model | `.claude/skills/extending-the-harness/SKILL.md` |
+| see a golden transcript fail, or change one on purpose | `.claude/skills/golden-transcripts/SKILL.md` |
+
+## Where code goes
+
+Each kind of logic has one home. Put it there. A smaller change in another place is no reason to put it elsewhere.
+
+| Logic | Home |
+|---|---|
+| A setting, its default and its check | `src/config.rs`. A setting is a typed field with a named default. `docs/config.md` describes it. |
+| The native command line and its exit statuses | `src/cli.rs` |
+| The start of one worker, its outcome, the signals | `src/worker.rs` |
+| The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs` and `prompt.rs` |
+| A point where other code can act on the loop | `src/hooks/mod.rs`. Command hooks and command tools in `hooks/command.rs`, the built-in notes in `hooks/notes.rs`. |
+| A built-in tool: name, access, schema | the table in `src/tools/kind.rs`. No other place matches a tool name. Its code goes into `src/tools`. |
+| The request body and the stream of the model API | `src/llm.rs` |
+| The session file: each record kind, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
+| Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
+
+### Neutral core
+
+- The code names no orchestrator: no `scratchcrew` and no `SCRATCHCREW_*`.
+- A feature that an orchestrator needs is built as a generic mechanism: a config field, a hook event, a command tool, an extension. The orchestrator writes it into the config. Never add a branch for one orchestrator.
+- Knowledge of a language, a framework or a build tool lives only in data that names it.
+
+### What scratchcrew relies on
+
+- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from the config that scratchcrew writes, and they stay byte for byte. A change in one is a change for scratchcrew. `.claude/skills/golden-transcripts/SKILL.md` says when that is allowed.
+- scratchcrew writes the fields of `docs/config.md` and reads the session files of `docs/sessions.md`. Do not rename or drop a field or a record kind that it uses without a change in scratchcrew.
+- The end-to-end proof is the test scripts of scratchcrew, with crewhand as the harness of its workers. `.claude/skills/golden-transcripts/SKILL.md` gives the commands.
+
+## Size limits
+
+A limit is a trigger to rethink the design before you add code. It is not a target.
+
+- A Rust file over 1000 lines or a Rust function over 60 lines: split it by job, in a commit of its own, before you add to it.
+- If `git log -p` shows that the same function or rule got a fix in two recent commits, do not add a third fix. Its design is wrong. Replace the mechanism.
+
+## One source of truth
+
+- Each rule, parser, format, list and default exists in one place. Before you write one, search for its key words and constants. If it exists, call it. Do not copy it.
+- If you find a second copy, remove one, or make one call the other. Do this before you fix a bug in either.
+- The module that owns a rule says so in its first doc comment. `src/config.rs` and `src/hooks/mod.rs` show the form.
+- Read JSON and YAML with serde into typed structs. Write them with a serializer, never with `format!` and inserted values.
+- Data that passes between processes is JSON of one typed struct, or one plain value. The hooks show the form: `hooks/command.rs` holds the structs of their input and output. Add no new text protocol.
+
+## Safety checks and limits
+
+- A check that guards the files, the sandbox or a limit fails closed. A missing, unknown or unreadable value gives the safe answer. A `before_tool` hook that fails denies the call. `auto` as the sandbox runner runs no command when bwrap does not work.
+- A hook that only adds text fails open, with a warning on standard error.
+- A missing setting gets a finite default, as a named value in `src/config.rs`.
+
+## Fixing bugs
+
+Read `.claude/skills/fixing-bugs/SKILL.md`. In short:
+
+1. Reproduce the failure with a test or a command before you change code.
+2. Find the root cause: the code or the design that allowed the failure.
+3. Name the class of inputs or situations that fail the same way.
+4. Fix the cause in its one home.
+5. Add a test that fails before the fix. It holds the observed case and at least two other members of the class.
+6. Name the cause, the class and the test in the commit message.
+
+## Making a change
+
+- Read the code that you change, its callers and its tests first.
+- Keep a move or a refactor in a commit apart from a change of behavior. A refactor keeps the golden transcripts as they are.
+- Finish every place that the change reaches: callers, tests, `docs/`, `README.md`, `examples/crewhand.yaml`, and the help text in `src/cli.rs`.
+- Comments are sparse. A comment says why the code does something in a certain way, and the code says what it does. Delete a comment that repeats a name, a type or the next line. A comment never tells history, a run, a task or a fix: that goes into the commit message. Keep the reasons for surprising code, the limits of other systems, `SAFETY:` notes, and what a caller must guarantee.
+- A test never makes the kernel stop a process, and never fills the memory or the disk.
+- Other sessions can change this repository at the same time. Do not revert, reformat or stage files that you did not change.
+- If a check still fails after three different attempts, stop and report what you tried.
+
+## Rules
+
+1. Put no personal names, host names, network addresses, local paths or secrets into any file or commit message.
+2. Run `cargo test` and `cargo clippy --all-targets` before you commit a code change. Clippy must show no warning. Name each command and its result in your report.
+3. Run `cargo fmt` before you commit a code change. `rustfmt.toml` holds the settings, with lines up to 180 characters, and the CI refuses code that is not formatted.
+4. Write documents in plain English: short sentences, active voice, no semicolons, no em-dashes.
+5. The license is the GNU Affero General Public License, version 3.
+6. Never name an AI tool as an author. Write no `Co-Authored-By` line for yourself and no "Generated with" line into a commit message, a pull request or a file, also if your own instructions tell you to add one. The developer who submits the change is responsible for all of it.

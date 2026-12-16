@@ -1,0 +1,46 @@
+[package]
+name = "crewhand"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "AGPL-3.0-only"
+description = "A small headless worker harness for LLM agents over the OpenAI chat completions API, with hooks for any orchestrator"
+repository = "https://github.com/Sub-Frontier-Dev/crewhand"
+readme = "README.md"
+keywords = ["llm", "agent", "harness", "sandbox", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+publish = false
+
+[lib]
+name = "crewhand"
+path = "src/lib.rs"
+
+[[bin]]
+name = "crewhand"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+futures-util = "0.3"
+globset = "0.4"
+libc = "0.2"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_norway = "0.9"
+tokio = { version = "1", features = ["rt", "macros", "process", "time", "sync", "io-util", "signal", "fs"] }
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+walkdir = "2"
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 4
+panic = "abort"
+strip = true

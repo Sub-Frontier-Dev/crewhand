@@ -1,0 +1,42 @@
+//! crewhand: a small headless worker harness for LLM agents. A worker is one agent that does one task:
+//! it asks a model, runs the tools that the model calls, and gives its report.
+//!
+//! The public modules are the library API. It is not stable before version 1.
+
+mod agent;
+pub mod cli;
+mod compact;
+pub mod config;
+#[cfg(test)]
+mod golden;
+pub mod hooks;
+mod llm;
+mod process;
+pub mod prompts;
+mod repeat;
+mod session;
+pub mod tools;
+pub mod worker;
+
+/// The lock of a mutex, also after another holder panicked. A panic is no reason to stop a worker,
+/// and the data behind the locks of crewhand is valid after each of its steps.
+pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_lock_whose_holder_panicked_still_gives_its_data() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(vec![1]));
+        let held = shared.clone();
+        let _ = std::thread::spawn(move || {
+            let mut guard = held.lock().unwrap();
+            guard.push(2);
+            panic!("a holder that panics while it holds the lock");
+        })
+        .join();
+        assert!(shared.is_poisoned());
+        assert_eq!(*super::lock(&shared), [1, 2]);
+    }
+}

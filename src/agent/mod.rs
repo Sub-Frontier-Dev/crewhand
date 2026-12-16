@@ -1,0 +1,577 @@
+//! The loop of one agent: ask the model, run its tool calls, repeat until it answers without a
+//! call. The worker is one agent. Its helpers are more agents in the same process, each with its
+//! own session, persona, folder and history.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::compact;
+use crate::config::{Choice, Config};
+use crate::hooks::{self, AgentFacts, Answer, Extension, Facts, Hooks};
+use crate::llm::{self, Call, Reply, Totals};
+use crate::prompts::{Prompts, Text};
+use crate::repeat;
+use crate::session::{Held, Session, Source};
+use crate::tools::kind::{Access, Tool};
+use crate::tools::{self, Skill, bash, mcp};
+
+mod dispatch;
+pub mod gate;
+mod helpers;
+mod prompt;
+
+use dispatch::Output;
+use prompt::instructions;
+
+pub struct Shared {
+    pub config: Config,
+    pub client: reqwest::Client,
+    pub mcp: Vec<Arc<mcp::Client>>,
+    /// The work folder of the worker: the root of the sandbox and of its writes.
+    pub cwd: PathBuf,
+    pub git_root: Option<PathBuf>,
+    pub sessions: PathBuf,
+    pub writable: bool,
+    pub runner: Option<Vec<String>>,
+    pub started: Instant,
+    pub tmp: tools::tmp::TmpView,
+    pub view: Arc<tools::fs::View>,
+    pub output: Arc<tools::output::Store>,
+    /// The sources of the hooks and added tools of each agent, in the order that they run.
+    pub extensions: Vec<Arc<dyn Extension>>,
+    pub prompts: Prompts,
+    pub gate: Arc<gate::Gate>,
+}
+
+enum HelperWait {
+    /// No wait: no helper runs, or a notice waits already.
+    None,
+    Heard,
+    TimedOut,
+}
+
+type Parsed = Vec<Result<Value, serde_json::Error>>;
+
+pub enum Stop {
+    /// The model wrote tool calls whose arguments are not JSON in more answers in a row than
+    /// `limits.malformed_in_row` allows. The text starts with `MALFORMED_RESPONSE`, which a caller
+    /// can look for to continue the session.
+    Malformed(String),
+    Failed(anyhow::Error),
+}
+
+const HELPER_WAIT: Duration = Duration::from_secs(30 * 60);
+
+struct HelperHandle {
+    name: String,
+    label: String,
+    tx: mpsc::UnboundedSender<String>,
+    running: Arc<AtomicBool>,
+}
+
+pub struct Agent {
+    shared: Arc<Shared>,
+    helper: bool,
+    choice: Choice,
+    persona: String,
+    skills: Vec<Skill>,
+    /// The folder of relative paths and of commands. working_directory changes it.
+    cwd: PathBuf,
+    pub session: Session,
+    history: Vec<Held>,
+    jobs: bash::Jobs,
+    notices_tx: mpsc::UnboundedSender<String>,
+    notices: mpsc::UnboundedReceiver<String>,
+    pending: Vec<String>,
+    /// Messages with an image, from read_image, for after the tool results of a step.
+    images: Vec<Value>,
+    helpers: Vec<HelperHandle>,
+    rank: gate::Rank,
+    last_prompt: u64,
+    /// The length of the history at the last request, to estimate what came after it.
+    sent_len: usize,
+    turn: u64,
+    step: u64,
+    /// The model, the level and the number of tools of the last request header in the session.
+    header: Option<(Choice, usize)>,
+    malformed_row: u32,
+    hooks: Hooks,
+    repeats: repeat::Guard,
+    pub usage: Totals,
+    progress: Option<Arc<crate::worker::Progress>>,
+    tools: Vec<Value>,
+    /// The kind of each offered tool, in the order of `tools`.
+    kinds: Vec<Tool>,
+}
+
+fn malformed_text(call: &Call, error: &serde_json::Error) -> String {
+    format!("MALFORMED_RESPONSE: Tool call \"{}\": {error}\n\nReceived arguments:\n{}", call.name, call.arguments)
+}
+
+pub struct Profile {
+    pub helper: bool,
+    pub choice: Choice,
+    pub persona: String,
+    /// Tools that the agent does not get, by the start of their names.
+    pub hidden: Vec<String>,
+    pub skill_dirs: Vec<PathBuf>,
+}
+
+impl Profile {
+    pub fn main(config: &Config) -> Profile {
+        Profile { helper: false, choice: config.agent.choice(), persona: config.agent.persona.clone(), hidden: Vec::new(), skill_dirs: config.agent.skill_dirs.clone() }
+    }
+}
+
+impl Agent {
+    pub fn new(shared: Arc<Shared>, profile: Profile, session: Session, history: Vec<Held>) -> Agent {
+        let Profile { helper, choice, persona, hidden, skill_dirs } = profile;
+        let s = &shared.config;
+        let folders = tools::skill_folders(shared.git_root.as_deref().unwrap_or(&shared.cwd), &s.skills, &skill_dirs);
+        let (notices_tx, notices) = mpsc::unbounded_channel();
+        let hooks = Hooks::new(&shared.extensions, &AgentFacts { work: &shared.cwd, helper, tmp_mapped: shared.tmp.own.is_some() });
+        let mut list = tools::built_in(s.agent.write, s.agent.edit);
+        if s.model(&choice.model).images {
+            list.push(tools::read_image());
+        }
+        list.extend(hooks.tool_schemas());
+        if !helper && !s.helpers.roles.is_empty() {
+            let names: Vec<String> = s.helpers.roles.iter().map(|r| r.tool.clone()).collect();
+            let mut more = tools::helper_tools(&names);
+            if !s.helpers.control_tools {
+                more.retain(|t| matches!(Tool::parse(t["name"].as_str().unwrap_or("")), Some(Tool::StartHelper(_))));
+            }
+            list.extend(more);
+        }
+        let with_resources: Vec<String> = shared.mcp.iter().filter(|c| c.resources).map(|c| c.name.clone()).collect();
+        if !with_resources.is_empty() {
+            list.extend(tools::resource_tools(&with_resources));
+        }
+        for client in &shared.mcp {
+            list.extend(client.tools.iter().cloned());
+        }
+        list.retain(|t| !hidden.iter().any(|p| t["name"].as_str().unwrap_or("").starts_with(p.as_str())));
+        list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        Agent {
+            skills: tools::skills(&folders),
+            jobs: bash::Jobs::new(notices_tx.clone(), shared.output.clone(), s.secret_names()),
+            notices_tx,
+            notices,
+            pending: Vec::new(),
+            images: Vec::new(),
+            helpers: Vec::new(),
+            rank: gate::LEAD,
+            last_prompt: 0,
+            sent_len: 0,
+            turn: 0,
+            step: 0,
+            header: None,
+            malformed_row: 0,
+            hooks,
+            repeats: repeat::Guard::default(),
+            usage: Totals::default(),
+            progress: None,
+            kinds: list.iter().filter_map(|t| Tool::parse(t["name"].as_str().unwrap_or(""))).collect(),
+            tools: list,
+            cwd: shared.cwd.clone(),
+            shared,
+            helper,
+            choice,
+            persona,
+            session,
+            history,
+        }
+    }
+
+    pub fn report_to(&mut self, progress: Arc<crate::worker::Progress>) {
+        self.progress = Some(progress);
+    }
+
+    fn publish_usage(&self) {
+        if let Some(progress) = &self.progress {
+            progress.set_usage(&self.usage);
+        }
+    }
+
+    pub fn set_last_prompt(&mut self, tokens: u64) {
+        self.last_prompt = tokens;
+        self.sent_len = self.history.len();
+    }
+
+    /// The folder of a continued session. A folder that is gone or outside the work folder is not
+    /// taken.
+    pub fn set_cwd(&mut self, folder: &str) {
+        // The path comes from a file: a ".." or a link must not lead out of the work folder.
+        if let Ok(path) = PathBuf::from(folder).canonicalize()
+            && path.is_dir()
+            && path.starts_with(&self.shared.cwd)
+        {
+            self.cwd = path;
+        }
+    }
+
+    fn push_user(&mut self, text: String, source: Source) {
+        if source == Source::User {
+            self.repeats.reset();
+        }
+        let seq = self.session.user_message(&text, source);
+        self.history.push(Held { seq, message: json!({"role": "user", "content": text}) });
+    }
+
+    pub fn open(&mut self, task: String) {
+        let system = self.system_prompt();
+        self.session.system_message(&system);
+        self.push_user(task, Source::User);
+        let rules = instructions(&self.cwd, self.shared.git_root.as_deref(), &self.shared.config.instructions);
+        if !rules.is_empty() {
+            let text = self.shared.prompts.fill(Text::Instructions, &[("files", &rules)]);
+            self.push_user(text, Source::Instructions);
+        }
+        let facts = self.session_facts(false);
+        self.push_user(facts, Source::RuntimeContext);
+        if let Some(catalog) = self.skill_catalog(false) {
+            self.push_user(catalog, Source::SkillCatalog);
+        }
+    }
+
+    fn deliver(&mut self) {
+        while let Ok(notice) = self.notices.try_recv() {
+            self.pending.push(notice);
+        }
+        // A notice names folders as the commands see them, as the results of tools do.
+        for notice in std::mem::take(&mut self.pending) {
+            let text = self.shared.tmp.show(&notice);
+            self.push_user(text, Source::Notice);
+        }
+    }
+
+    fn window(&self) -> u64 {
+        self.shared.config.model(&self.choice.model).context_window
+    }
+
+    /// (headroom tokens, max tokens of the summary) of the compaction policy of the model.
+    fn policy(&self) -> (u64, u64) {
+        let entry = self.shared.config.model(&self.choice.model);
+        entry.compaction.map_or(((entry.context_window / 8).clamp(6144, 65_536), 8192), |c| (c.headroom_tokens, c.summary_max_tokens))
+    }
+
+    /// At the threshold, cut long tool results first, then summarize the older messages. `force`
+    /// compacts whatever the threshold, after the model server said that the request is too long.
+    async fn compact(&mut self, force: bool) -> Result<(), Stop> {
+        self.compact_above(force, None).await
+    }
+
+    async fn compact_above(&mut self, force: bool, end_above: Option<u64>) -> Result<(), Stop> {
+        let entry = self.shared.config.model(&self.choice.model);
+        let policy = self.policy();
+        let shared = self.shared.clone();
+        let endpoint = shared.config.endpoint_for(&self.choice.model).with_session(&self.session.id);
+        let model = compact::Model { endpoint: &endpoint, client: &shared.client, choice: &self.choice, entry: &entry, policy, prompts: &shared.prompts, end_above };
+        let Some(measure) = compact::due(&self.history, self.sent_len, self.last_prompt, &model.spec(), force) else { return Ok(()) };
+        let (system, tools) = (self.system_prompt(), self.request_tools());
+        let choice = self.choice.clone();
+        let model = compact::Model { choice: &choice, ..model };
+        let history = compact::History {
+            messages: &mut self.history,
+            session: &mut self.session,
+            last_prompt: &mut self.last_prompt,
+            sent_len: &mut self.sent_len,
+            turn: self.turn,
+            usage: &mut self.usage,
+        };
+        let outcome = compact::run(history, model, measure, force, system, tools).await.map_err(Stop::Failed)?;
+        self.publish_usage();
+        if outcome == compact::Outcome::Summarized {
+            self.hooks.compacted();
+            let facts = self.session_facts(true);
+            self.push_user(facts, Source::RuntimeContext);
+            if let Some(catalog) = self.skill_catalog(true) {
+                self.push_user(catalog, Source::SkillCatalog);
+            }
+        }
+        Ok(())
+    }
+
+    /// A history above `end_above_tokens` of the model is compacted after the answer of a turn,
+    /// while the server still holds its prompt cache. The answer is given already, so a failure
+    /// only warns.
+    async fn compact_at_end(&mut self) {
+        let Some(above) = self.shared.config.model(&self.choice.model).compaction.and_then(|c| c.end_above_tokens) else { return };
+        let error = match self.compact_above(false, Some(above)).await {
+            Ok(()) => return,
+            Err(Stop::Failed(e)) => format!("{e:#}"),
+            Err(Stop::Malformed(text)) => text,
+        };
+        eprintln!("crewhand: the compaction at the end of the turn failed, so the next turn starts from the whole history: {error}");
+    }
+
+    fn request_tools(&self) -> Vec<Value> {
+        self.tools.iter().map(|t| json!({"type": "function", "function": t})).collect()
+    }
+
+    pub async fn run_turn(&mut self, input: Option<String>) -> Result<String, Stop> {
+        self.turn += 1;
+        self.session.turn_start(self.turn);
+        if let Some(text) = input {
+            self.push_user(text, Source::User);
+        }
+        let report = self.steps().await;
+        if report.is_ok() {
+            self.compact_at_end().await;
+        }
+        let reason = match &report {
+            Ok(_) => json!({"kind": "completed"}),
+            Err(Stop::Malformed(text)) => json!({"kind": "error", "error": {"message": text, "code": "MALFORMED_RESPONSE"}}),
+            Err(Stop::Failed(e)) => json!({"kind": "error", "error": {"message": format!("{e:#}")}}),
+        };
+        self.session.turn_end(self.turn, reason);
+        report
+    }
+
+    async fn request(&mut self) -> Result<Reply, Stop> {
+        let mut overflowed = false;
+        loop {
+            self.compact(false).await?;
+            let shared = self.shared.clone();
+            let endpoint = shared.config.endpoint_for(&self.choice.model);
+            let model = shared.config.model(&self.choice.model);
+            let header = Some((self.choice.clone(), self.tools.len()));
+            if header != self.header {
+                self.header = header;
+                let config = json!({"provider": endpoint.name, "model": self.choice.model, "reasoningEffort": self.choice.effort, "maxTokens": model.max_tokens});
+                self.session.request_header(config, &self.tools, model.context_window);
+            }
+            let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
+            messages.extend(self.history.iter().map(|h| h.message.clone()));
+            let body = llm::body(endpoint, &model, &self.choice, &messages, &self.request_tools(), None);
+            drop(messages);
+            self.sent_len = self.history.len();
+            match llm::complete(&shared.client, &endpoint.with_session(&self.session.id), &body).await {
+                Ok(reply) => {
+                    self.usage.add(&reply.usage);
+                    self.publish_usage();
+                    return Ok(reply);
+                }
+                // The server says that the request is too long: compact all that can go, once.
+                Err(e) if !overflowed && compact::is_overflow(&format!("{e:#}")) => {
+                    overflowed = true;
+                    eprintln!("crewhand: {e:#}. The history is compacted, and the request goes again.");
+                    self.compact(true).await?;
+                }
+                Err(e) => return Err(Stop::Failed(e)),
+            }
+        }
+    }
+
+    async fn steps(&mut self) -> Result<String, Stop> {
+        // A lead that waited HELPER_WAIT for its helpers hears at once which ones still run.
+        let mut skip_gate = false;
+        loop {
+            if !std::mem::take(&mut skip_gate) {
+                self.shared.gate.wait(self.rank, HELPER_WAIT).await;
+            }
+            self.deliver();
+            self.step += 1;
+            self.session.step_start(self.turn, self.step);
+            let reply = self.request().await?;
+            self.last_prompt = reply.usage.prompt();
+            let (parsed, sent) = self.parse_calls(&reply)?;
+            let (seq, parts) = self.record_reply(&reply, &sent);
+            // One function makes the message for the live history and for the replay.
+            let message = crate::session::assistant_message(&parts, &reply.reasoning_field);
+            self.history.push(Held { seq, message });
+            if reply.calls.is_empty() {
+                self.session.step_end(self.turn, self.step);
+                match self.wait_for_helpers().await {
+                    HelperWait::None if self.pending.is_empty() => {}
+                    HelperWait::None | HelperWait::Heard => continue,
+                    HelperWait::TimedOut => {
+                        skip_gate = true;
+                        continue;
+                    }
+                }
+                // Only now is the answer the end of the turn, so only now do the hooks judge it.
+                if let Some(text) = self.after_answer(&reply).await {
+                    self.push_user(text, Source::User);
+                    continue;
+                }
+                return Ok(reply.text.trim().to_string());
+            }
+            // The hooks see an answer with calls too, as the end of a row of cut answers. None of
+            // them sends a message for it.
+            let _ = self.after_answer(&reply).await;
+            self.run_calls(&reply.calls, parsed).await;
+            for image in std::mem::take(&mut self.images) {
+                let seq = self.session.user_message("[an image of read_image]", Source::Image);
+                self.history.push(Held { seq, message: image });
+            }
+            self.session.step_end(self.turn, self.step);
+        }
+    }
+
+    fn parse_calls(&mut self, reply: &Reply) -> Result<(Parsed, Vec<String>), Stop> {
+        let parsed: Parsed = reply.calls.iter().map(|c| if c.arguments.trim().is_empty() { Ok(json!({})) } else { serde_json::from_str::<Value>(&c.arguments) }).collect();
+        if let Some((call, Err(error))) = reply.calls.iter().zip(&parsed).find(|(_, p)| p.is_err()) {
+            self.malformed_row += 1;
+            if self.malformed_row > self.shared.config.limits.malformed_in_row {
+                // The answer is not kept, and the turn ends with an error.
+                return Err(Stop::Malformed(malformed_text(call, error)));
+            }
+        } else {
+            self.malformed_row = 0;
+        }
+        // A malformed call goes back with empty arguments, because some servers refuse a history
+        // with arguments that are not JSON. The record holds the same text, so a continued session
+        // sends the same history. A valid call goes back exactly as the model wrote it: the model
+        // sees its own calls in its own form, not with sorted keys.
+        let sent: Vec<String> = reply
+            .calls
+            .iter()
+            .zip(&parsed)
+            .map(|(call, p)| match p {
+                Ok(_) if !call.arguments.trim().is_empty() => call.arguments.clone(),
+                _ => "{}".to_string(),
+            })
+            .collect();
+        Ok((parsed, sent))
+    }
+
+    async fn wait_for_helpers(&mut self) -> HelperWait {
+        if self.helper || !self.helpers.iter().any(|h| h.running.load(Ordering::SeqCst)) || !self.pending.is_empty() {
+            return HelperWait::None;
+        }
+        match tokio::time::timeout(HELPER_WAIT, self.notices.recv()).await {
+            Ok(Some(notice)) => self.pending.push(notice),
+            Ok(None) => {}
+            Err(_) => {
+                let still: Vec<&str> = self.helpers.iter().filter(|h| h.running.load(Ordering::SeqCst)).map(|h| h.name.as_str()).collect();
+                let minutes = (HELPER_WAIT.as_secs() / 60).to_string();
+                let text = self.shared.prompts.fill(Text::HelpersStillRun, &[("minutes", &minutes), ("names", &still.join(", "))]);
+                self.pending.push(text);
+                return HelperWait::TimedOut;
+            }
+        }
+        HelperWait::Heard
+    }
+
+    /// Runs the calls of one answer. Calls that only read run at the same time, the others one
+    /// after the other, in their order. The results go into the history in the order of the calls.
+    async fn run_calls(&mut self, calls: &[Call], parsed: Vec<Result<Value, serde_json::Error>>) {
+        let count = calls.len();
+        let mut results: Vec<Option<Output>> = vec![None; count];
+        let mut notes: Vec<Option<String>> = vec![None; count];
+        // Each name is parsed once. A call that prepare refuses keeps None.
+        let mut kinds: Vec<Option<Tool>> = vec![None; count];
+        let args: Vec<Value> = parsed.iter().map(|p| p.as_ref().map_or(json!({}), Value::clone)).collect();
+        for (at, call) in calls.iter().enumerate() {
+            self.session.tool_call(self.turn, self.step, &call.id, &call.name, &call.arguments);
+            if let Err(e) = &parsed[at] {
+                let shown: String = call.arguments.chars().take(300).collect();
+                let text = self.shared.prompts.fill(Text::MalformedCall, &[("error", &e.to_string()), ("arguments", &shown)]);
+                results[at] = Some(Output::refused(text));
+                continue;
+            }
+            match self.prepare(&call.name, &args[at]) {
+                Err(refused) => results[at] = Some(Output::refused(refused)),
+                Ok((tool, note)) => {
+                    kinds[at] = Some(tool);
+                    notes[at] = note;
+                }
+            }
+        }
+        let mut at = 0;
+        while at < count {
+            if results[at].is_some() {
+                at += 1;
+                continue;
+            }
+            let reads = |i: usize| kinds[i].as_ref().is_some_and(|t| t.access() == Access::Read);
+            if reads(at) {
+                let mut end = at;
+                while end < count && results[end].is_none() && reads(end) {
+                    end += 1;
+                }
+                let this = &*self;
+                let done = futures_util::future::join_all((at..end).map(|i| this.run_reading(kinds[i].as_ref().expect("a read call has its kind"), &args[i]))).await;
+                for (offset, result) in done.into_iter().enumerate() {
+                    results[at + offset] = Some(result);
+                }
+                at = end;
+            } else {
+                let tool = kinds[at].clone().expect("a prepared call has its kind");
+                results[at] = Some(self.run_changing(&tool, &args[at]).await);
+                at += 1;
+            }
+        }
+        for (at, call) in calls.iter().enumerate() {
+            let output = results[at].take().unwrap_or_default();
+            let is_error = output.is_error;
+            // The hooks see a refused call too, with ran false: they read the kind of its name.
+            let text = if parsed[at].is_ok() { self.after(&call.name, &args[at], output).await } else { output.text };
+            let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error);
+            self.history.push(Held { seq, message: json!({"role": "tool", "tool_call_id": call.id, "content": text}) });
+            // The note of the repeat guard comes as a message after the results of this step.
+            if let Some(note) = notes[at].take() {
+                self.pending.push(note);
+            }
+        }
+    }
+
+    fn record_reply(&mut self, reply: &Reply, sent: &[String]) -> (u64, Value) {
+        let mut parts = Vec::new();
+        if !reply.reasoning.is_empty() {
+            parts.push(json!({"type": "reasoning", "text": reply.reasoning}));
+        }
+        if !reply.text.is_empty() {
+            parts.push(json!({"type": "text", "text": reply.text}));
+        }
+        for (call, arguments) in reply.calls.iter().zip(sent) {
+            parts.push(json!({"type": "tool-call", "id": call.id, "name": call.name, "arguments": arguments}));
+        }
+        let parts = Value::Array(parts);
+        let seq = self.session.assistant(self.turn, self.step, &parts, reply);
+        (seq, parts)
+    }
+
+    fn prepare(&mut self, name: &str, args: &Value) -> Result<(Tool, Option<String>), String> {
+        // Denied and unknown calls count too: a model that repeats one of them loops as well.
+        let note = match self.repeats.observe(name, args, &self.shared.prompts) {
+            repeat::Verdict::Refuse(text) => return Err(text),
+            repeat::Verdict::RunWithNote(note) => Some(note),
+            repeat::Verdict::Run => None,
+        };
+        let offered = Tool::parse(name).and_then(|tool| self.kinds.iter().position(|k| *k == tool).map(|at| (tool, &self.tools[at])));
+        let Some((tool, schema)) = offered else {
+            return Err(format!("Error: there is no tool \"{name}\". The tools are listed in this request."));
+        };
+        if args.get("sandbox_permissions").is_some_and(|v| !v.is_null()) {
+            return Err("Error: approval prompts are disabled in this session, so a wider sandbox is refused. Work within the folders of your task.".into());
+        }
+        if !matches!(tool, Tool::Mcp { .. })
+            && let Err(problem) = tools::check_args(&schema["parameters"], args)
+        {
+            return Err(format!("Error: {problem}"));
+        }
+        Ok((tool, note))
+    }
+
+    async fn after(&mut self, name: &str, args: &Value, output: Output) -> String {
+        let facts = Facts { last_prompt: self.last_prompt, window: self.window(), elapsed: self.shared.started.elapsed() };
+        let tool = Tool::parse(name);
+        let call = hooks::Call { name, tool: tool.as_ref(), args, cwd: &self.cwd, session_id: &self.session.id };
+        self.hooks.after_tool(&call, output.text, output.is_error, output.ran, &facts).await
+    }
+
+    async fn after_answer(&mut self, reply: &Reply) -> Option<String> {
+        let answer = Answer { text: &reply.text, cut_at_limit: reply.cut_at_limit(), has_calls: !reply.calls.is_empty(), cwd: &self.cwd, session_id: &self.session.id };
+        self.hooks.after_answer(&answer).await
+    }
+}
+
+#[cfg(test)]
+mod tests;

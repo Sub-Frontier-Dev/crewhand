@@ -1,0 +1,295 @@
+//! The tests of the config: its defaults, its checks and its merges.
+
+use super::*;
+use serde_json::json;
+
+fn set_env(name: &str, value: &str) {
+    // SAFETY: only the calling test reads this variable. Another test thread that reads the
+    // environment at the same moment can still race with the write, which these tests accept.
+    unsafe { std::env::set_var(name, value) };
+}
+
+fn parse(yaml: &str) -> Result<Config> {
+    let value: Value = serde_norway::from_str(yaml)?;
+    let config: Config = serde_json::from_value(value)?;
+    config.check()?;
+    Ok(config)
+}
+
+#[test]
+fn a_tool_output_setting_that_cannot_work_is_refused() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n";
+    let c = parse(&format!("{base}tool_output: {{inline_bytes: 8192}}\n")).unwrap();
+    assert_eq!((c.tool_output.inline_bytes, c.tool_output.head_lines), (8192, 25));
+    for (field, wrong) in [
+        ("inline_bytes: 100", "inline_bytes"),
+        ("inline_bytes: 100000", "inline_bytes"),
+        ("{head_lines: 0, tail_lines: 0}", "head_lines"),
+        ("line_chars: 5", "line_chars"),
+        ("{inline_bytes: 8192, file_bytes: 4096}", "file_bytes"),
+        ("match_patterns: ['(']", "match_patterns"),
+    ] {
+        let yaml = if field.starts_with('{') { format!("{base}tool_output: {field}\n") } else { format!("{base}tool_output: {{{field}}}\n") };
+        let error = format!("{:#}", parse(&yaml).unwrap_err());
+        assert!(error.contains(&format!("tool_output.{wrong}")), "{field}: {error}");
+    }
+}
+
+#[test]
+fn a_small_config_gets_the_defaults() {
+    let c = parse("endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n").unwrap();
+    assert_eq!(c.endpoint.idle_timeout_ms, 300_000);
+    assert_eq!(c.endpoint.retry.max, 3);
+    assert_eq!(c.helpers.max_active, 4);
+    assert!(c.agent.write && c.agent.edit);
+    assert_eq!(c.permission, Permission::WorkspaceWrite);
+    assert_eq!(c.sandbox.runner, Runner::Named(RunnerName::Auto));
+    assert_eq!(c.limits.malformed_in_row, 3);
+    assert_eq!(c.model("other").context_window, DEFAULT_CONTEXT_WINDOW);
+}
+
+#[test]
+fn the_key_of_the_model_server_follows_the_rule_of_an_mcp_token() {
+    let config = |name: &str| format!("endpoint: {{base_url: 'http://x/v1', api_key_env: {name}}}\nagent: {{model: coder}}\n");
+    set_env("CREWHAND_TEST_KEY", "k1");
+    set_env("CREWHAND_TEST_KEY_EMPTY", "");
+    assert_eq!(parse(&config("CREWHAND_TEST_KEY")).unwrap().endpoint.bearer().as_deref(), Some("k1"));
+    for name in ["CREWHAND_TEST_KEY_EMPTY", "CREWHAND_TEST_KEY_UNSET"] {
+        assert_eq!(parse(&config(name)).unwrap().endpoint.bearer(), None, "{name} sends no header");
+    }
+    set_env("CREWHAND_TEST_KEY_NEWLINE", "a\nb");
+    let err = parse(&config("CREWHAND_TEST_KEY_NEWLINE")).unwrap_err();
+    assert!(format!("{err:#}").contains("CREWHAND_TEST_KEY_NEWLINE"), "the error names the variable: {err:#}");
+    let both = "endpoint: {base_url: 'http://x/v1', api_key_env: CREWHAND_TEST_KEY, headers: {Authorization: x}}\nagent: {model: coder}\n";
+    assert!(format!("{:#}", parse(both).unwrap_err()).contains("Authorization"));
+}
+
+#[test]
+fn an_mcp_token_comes_from_its_variable_and_never_from_two_places() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n";
+    let c = parse(&format!("{base}mcp: [{{name: web, url: 'http://m/mcp', headers: {{X-A: b}}, bearer_env: CREWHAND_TEST_MCP_TOKEN}}]\n")).unwrap();
+    set_env("CREWHAND_TEST_MCP_TOKEN", "t1");
+    let Transport::Http { headers, .. } = c.mcp[0].transport() else { panic!("not http") };
+    assert_eq!(headers, [("X-A".to_string(), "b".to_string()), ("Authorization".into(), "Bearer t1".into())]);
+    set_env("CREWHAND_TEST_MCP_EMPTY", "");
+    for name in ["CREWHAND_TEST_MCP_UNSET", "CREWHAND_TEST_MCP_EMPTY"] {
+        let c = parse(&format!("{base}mcp: [{{name: web, url: 'http://m/mcp', bearer_env: {name}}}]\n")).unwrap();
+        let Transport::Http { headers, .. } = c.mcp[0].transport() else { panic!("not http") };
+        assert!(headers.is_empty(), "{name} sends no header");
+    }
+    set_env("CREWHAND_TEST_MCP_NEWLINE", "a\nb");
+    let err = parse(&format!("{base}mcp: [{{name: web, url: 'http://m/mcp', bearer_env: CREWHAND_TEST_MCP_NEWLINE}}]\n")).unwrap_err();
+    assert!(format!("{err:#}").contains("CREWHAND_TEST_MCP_NEWLINE"), "the error names the variable: {err:#}");
+    for wrong in ["{name: web, url: 'http://m/mcp', headers: {authorization: x}, bearer_env: T}", "{name: web, command: [srv], bearer_env: T}"] {
+        assert!(parse(&format!("{base}mcp: [{wrong}]\n")).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_whole_config_in_yaml_and_in_json() {
+    let yaml = r#"
+endpoint:
+  base_url: http://127.0.0.1:8000/v1
+  api_key_env: OPENAI_API_KEY
+  headers: {X-Team: a}
+  extra_body: {top_k: 20}
+models:
+  - id: coder
+    context_window: 65536
+    max_tokens: 8192
+    efforts: {high: high, off: null}
+    compaction: {headroom_tokens: 4096, summary_max_tokens: 1024}
+agent: {model: coder, effort: high, persona: You are a coder.}
+permission: read-only
+helpers:
+  roles:
+    - {tool: start_researcher, persona: You are a researcher., hide_tools: [mcp__]}
+mcp:
+  - {name: web, url: 'http://x/mcp'}
+  - {name: graph, command: [graph-server, --stdio]}
+sandbox: {runner: [my-wrapper, --strict]}
+notes: {time_after_secs: 1200, context: true, continue_after_limit: {}}
+hooks:
+  - {event: before_tool, command: [policy], tools: ['write', 'edit']}
+tools:
+  - {name: ask_lead, description: Ask the lead., command: [ask]}
+"#;
+    let c = parse(yaml).unwrap();
+    assert_eq!(c.model("coder").efforts.unwrap().get("off"), Some(&None));
+    assert_eq!(c.permission, Permission::ReadOnly);
+    assert!(matches!(c.mcp[1].transport(), Transport::Stdio { ref command, ref args } if command == "graph-server" && args == &["--stdio"]));
+    assert_eq!(c.sandbox.runner, Runner::Command(vec!["my-wrapper".into(), "--strict".into()]));
+    assert_eq!(c.notes.continue_after_limit, Some(ContinueAfterLimit { row: 2, times: 8 }));
+    assert_eq!(c.hooks[0].timeout_secs, HookSpec::DEFAULT_TIMEOUT_SECS);
+    assert!(c.hooks[0].helpers && c.tools[0].helpers);
+    let json = serde_json::to_string(&c).unwrap();
+    assert_eq!(serde_json::to_value(parse(&json).unwrap()).unwrap(), serde_json::to_value(&c).unwrap(), "JSON is YAML too");
+}
+
+#[test]
+fn wrong_configs_are_refused_with_the_field() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n";
+    let wrong = |more: &str| format!("{:#}", parse(&format!("{base}{more}")).unwrap_err());
+    assert!(wrong("agent: {modle: x}\n").contains("unknown field `modle`"));
+    let no_slot = parse("endpoint: {base_url: 'http://x/v1', parallel: 0}\nagent: {model: coder}\n").unwrap_err();
+    assert!(format!("{no_slot:#}").contains("endpoint.parallel is 0"), "{no_slot:#}");
+    assert!(wrong("sandbox: {runner: docker}\n").contains("sandbox.runner is \"docker\", but it must be auto, bwrap, unsandboxed or a list"));
+    assert!(wrong("sandbox: {runner: 7}\n").contains("runner"), "a number is no runner either");
+    assert!(wrong("sandbox: {runner: []}\n").contains("empty list"), "an empty runner never means no sandbox");
+    assert!(wrong("sandbox: {own_places: [task.md]}\n").contains("full path"));
+    assert!(wrong("sandbox: {hidden: [home], runner: [wrap]}\n").contains("sandbox.hidden"));
+    assert!(wrong("sandbox: {hidden: [/home], shown: [work], runner: [wrap]}\n").contains("sandbox.shown"));
+    for runner in ["auto", "bwrap", "unsandboxed"] {
+        assert!(wrong(&format!("sandbox: {{hidden: [/home], runner: {runner}}}\n")).contains("a program in sandbox.runner"), "{runner}");
+    }
+    assert!(Runner::Command(Vec::new()).resolve().is_err());
+    assert!(wrong("mcp: [{name: web}]\n").contains("either url or command"));
+    assert!(wrong("mcp: [{name: a__b, url: 'http://x'}]\n").contains("without \"__\""));
+    assert!(wrong("helpers: {roles: [{tool: research}]}\n").contains("start_"));
+    assert!(wrong("tools: [{name: bash, description: x, command: [y]}]\n").contains("taken"));
+    assert!(wrong("tools: [{name: start_x, description: x, command: [y]}]\n").contains("taken"));
+    assert!(wrong("hooks: [{event: before_tool, command: []}]\n").contains("no command"));
+    assert!(wrong("hooks: [{event: after_tool, command: [x], tools: ['a[']}]\n").contains("not valid"));
+    assert!(wrong("prompts: {note-time: Time is up.}\n").contains("{minutes}"));
+    assert!(format!("{:#}", parse("endpoint: {base_url: 'http://x', headers: {'X Team': a}}\nagent: {model: m}\n").unwrap_err()).contains("X Team"));
+    assert!(wrong("mcp: [{name: web, url: 'http://x', headers: {A: \"a\\nb\"}}]\n").contains("MCP server web"));
+    assert!(wrong("tools: [{name: a, description: x, command: [y]}, {name: a, description: z, command: [y]}]\n").contains("two tools"));
+    // The model sees each tool name once: two servers of one name give each of their tools twice.
+    assert!(wrong("mcp: [{name: web, url: 'http://x'}, {name: web, command: [y]}]\n").contains("two MCP servers have the name web"));
+    assert!(wrong("mcp: [{name: a, url: 'http://x'}, {name: b, url: 'http://y'}, {name: a, url: 'http://z'}]\n").contains("name a"));
+    assert!(wrong("helpers: {roles: [{tool: start_scout}, {tool: start_scout, model: m}]}\n").contains("two helper roles have the tool start_scout"));
+    assert!(format!("{:#}", parse("agent: {model: coder}\n").unwrap_err()).contains("base_url"));
+    assert!(format!("{:#}", parse("endpoint: {base_url: 'http://x'}\n").unwrap_err()).contains("agent.model"));
+}
+
+#[test]
+fn files_merge_in_their_order() {
+    let dir = std::env::temp_dir().join(format!("crewhand-config-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.yml"), "endpoint: {base_url: 'http://a/v1', headers: {A: '1'}}\nagent: {model: coder, persona: First.}\nmcp: [{name: a, url: 'http://a'}]\n")
+        .unwrap();
+    std::fs::write(dir.join("b.json"), r#"{"endpoint": {"headers": {"B": "2"}}, "agent": {"persona": "Second."}, "mcp": []}"#).unwrap();
+    let c = Config::load(&[dir.join("a.yml"), dir.join("b.json")]).unwrap();
+    assert_eq!(c.endpoint.base_url, "http://a/v1");
+    assert_eq!(c.endpoint.headers.len(), 2, "maps merge");
+    assert_eq!(c.agent.persona, "Second.");
+    assert!(c.mcp.is_empty(), "lists replace");
+    assert!(Config::load(&[dir.join("missing.yml")]).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+    let mut a = json!({"x": [1], "y": {"z": 1}});
+    merge(&mut a, json!({"x": [2], "y": {"w": 2}}));
+    assert_eq!(a, json!({"x": [2], "y": {"z": 1, "w": 2}}));
+}
+
+#[test]
+fn relative_paths_start_where_crewhand_started() {
+    let yaml = "endpoint: {base_url: 'http://x'}\nagent: {model: m, skill_dirs: [my-skills, '~/more']}\nsessions: {dir: state/s}\nskills: {project: [.agents/skills], global: ['~/.agents/skills', shared/skills]}\nhooks: [{event: before_tool, command: [./policy.sh, ./arg]}, {event: after_tool, command: [notes]}, {event: after_answer, command: ['~/bin/check']}]\nsandbox: {runner: [bin/wrap], own_places: [/tmp/task.md]}\n";
+    let mut c = parse(yaml).unwrap();
+    c.resolve_paths(Path::new("/start"));
+    assert_eq!(c.sessions.dir, Some(PathBuf::from("/start/state/s")));
+    assert_eq!(c.agent.skill_dirs, [PathBuf::from("/start/my-skills"), home().join("more")]);
+    assert_eq!(c.skills.project, [PathBuf::from(".agents/skills")], "relative to the project");
+    assert_eq!(c.skills.global, [home().join(".agents/skills"), PathBuf::from("/start/shared/skills")]);
+    assert_eq!(c.hooks[2].command, [home().join("bin/check").display().to_string()]);
+    assert_eq!(c.sandbox.own_places, [PathBuf::from("/tmp/task.md")]);
+    assert_eq!(c.hooks[0].command, ["/start/./policy.sh", "./arg"], "the program, not its arguments");
+    assert_eq!(c.hooks[1].command, ["notes"], "a program on the PATH");
+    assert_eq!(c.sandbox.runner, Runner::Command(vec!["/start/bin/wrap".into()]));
+}
+
+#[test]
+fn the_example_config_is_valid() {
+    let c = parse(include_str!("../../examples/crewhand.yaml")).unwrap();
+    assert_eq!((c.agent.model.as_str(), c.helpers.roles.len()), ("coder", 1));
+}
+
+#[test]
+fn a_helper_without_a_model_takes_the_choice_of_its_lead() {
+    let lead = Choice { model: "big".into(), effort: Some("high".into()) };
+    assert_eq!(Role::default().choice(&lead), lead);
+    let own = Role { model: Some("small".into()), effort: None, ..Role::default() };
+    assert_eq!(own.choice(&lead), Choice { model: "small".into(), effort: None });
+    assert_eq!(expand_home(Path::new("~/x")), home().join("x"));
+    assert_eq!(expand_home(Path::new("/a/~/x")), PathBuf::from("/a/~/x"));
+}
+
+#[test]
+fn only_a_built_in_runner_binds_the_own_places_under_tmp() {
+    let own_places = vec![PathBuf::from("/tmp/task.md"), PathBuf::from("/var/tmp/x"), PathBuf::from("/home/u")];
+    for (runner, bound) in [
+        (Runner::Named(RunnerName::Auto), vec![PathBuf::from("/tmp/task.md")]),
+        (Runner::Named(RunnerName::Bwrap), vec![PathBuf::from("/tmp/task.md")]),
+        (Runner::Named(RunnerName::Unsandboxed), vec![]),
+        // A runner program shows the folders itself: crewhand must not show a folder that it hides.
+        (Runner::Command(vec!["/s/wrap".into()]), vec![]),
+    ] {
+        let sandbox = Sandbox { runner: runner.clone(), own_places: own_places.clone(), ..Sandbox::default() };
+        assert_eq!(sandbox.places_to_bind(), bound, "{runner:?}");
+    }
+}
+
+#[test]
+fn a_hook_or_tool_that_could_never_run_is_refused() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n";
+    for (part, refused) in [
+        ("hooks: [{event: before_tool, command: [g], timeout_secs: 0}]", Some("timeout_secs 0")),
+        ("hooks: [{event: after_answer, command: [c], timeout_secs: 0}]", Some("timeout_secs 0")),
+        ("tools: [{name: ask, description: d, command: [a], timeout_secs: 0}]", Some("timeout_secs 0")),
+        ("hooks: [{event: after_answer, command: [c], tools: ['*']}]", Some("an answer has no tool")),
+        ("hooks: [{event: after_answer, command: [c]}]", None),
+        ("hooks: [{event: after_tool, command: [n], tools: ['*'], timeout_secs: 1}]", None),
+        ("tools: [{name: ask, description: d, command: [a], timeout_secs: 1}]", None),
+    ] {
+        let result = parse(&format!("{base}{part}\n"));
+        match refused {
+            Some(why) => assert!(format!("{:#}", result.unwrap_err()).contains(why), "{part}"),
+            None => assert!(result.is_ok(), "{part}: {:#}", result.unwrap_err()),
+        }
+    }
+}
+
+#[test]
+fn a_model_can_name_its_own_endpoint() {
+    let base = "endpoint: {name: main, base_url: 'http://main/v1'}\nagent: {model: lead}\n";
+    let c = parse(&format!(
+        "{base}endpoints:\n  - {{name: other, base_url: 'http://other/v1', headers: {{x-session: s1}}, extra_body: {{provider: {{order: [a]}}}}}}\n\
+         models:\n  - {{id: lead, endpoint: other}}\n  - {{id: helper}}\n"
+    ))
+    .unwrap();
+    let other = c.endpoint_for("lead");
+    assert_eq!((other.name.as_str(), other.base_url.as_str()), ("other", "http://other/v1"));
+    assert_eq!(other.headers["x-session"], "s1");
+    assert_eq!(other.extra_body["provider"], json!({"order": ["a"]}));
+    assert_eq!(c.endpoint_for("helper").name, "main", "a model without an endpoint uses the main one");
+    assert_eq!(c.endpoint_for("unlisted").name, "main", "so does a model that the list does not name");
+    for (wrong, field) in [
+        ("models: [{id: lead, endpoint: nowhere}]", "nowhere"),
+        ("endpoints: [{name: other}]\nmodels: [{id: lead, endpoint: other}]", "endpoints.other.base_url"),
+        ("endpoints: [{name: main, base_url: 'http://x/v1'}]", "main"),
+        ("endpoints: [{name: a, base_url: 'http://x/v1'}, {name: a, base_url: 'http://y/v1'}]", "a"),
+        ("endpoints: [{name: a, base_url: 'http://x/v1', parallel: 0}]", "endpoints.a.parallel"),
+    ] {
+        let error = format!("{:#}", parse(&format!("{base}{wrong}\n")).unwrap_err());
+        assert!(error.contains(field), "{wrong}: {error}");
+    }
+}
+
+#[test]
+fn a_server_can_get_the_session_of_each_request_in_a_header() {
+    let c = parse("endpoint: {base_url: 'http://x/v1', session_header: x-session, headers: {x-team: a}}\nagent: {model: coder}\n").unwrap();
+    let sent = c.endpoint.with_session("session-1");
+    assert_eq!((sent.headers["x-session"].as_str(), sent.headers["x-team"].as_str()), ("session-1", "a"));
+    let plain = parse("endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n").unwrap();
+    assert_eq!(plain.endpoint.with_session("session-1").headers.len(), 0, "without the field, no header");
+    let error = format!("{:#}", parse("endpoint: {base_url: 'http://x/v1', session_header: 'a b'}\nagent: {model: coder}\n").unwrap_err());
+    assert!(error.contains("endpoint.session_header"), "{error}");
+}
+
+#[test]
+fn the_field_of_the_reasoning_is_one_that_a_server_reads() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n";
+    let c = parse(&format!("{base}models: [{{id: m, reasoning_field: reasoning_content}}]\n")).unwrap();
+    assert_eq!(c.model("m").reasoning_field.as_deref(), Some("reasoning_content"));
+    let error = format!("{:#}", parse(&format!("{base}models: [{{id: m, reasoning_field: thoughts}}]\n")).unwrap_err());
+    assert!(error.contains("reasoning_field thoughts"), "{error}");
+}

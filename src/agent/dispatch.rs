@@ -1,0 +1,228 @@
+//! The dispatch of tool calls: a call that only reads runs on a shared reference, so that
+//! several run at once, and a call that changes something runs alone. Each kind of tool has one
+//! arm here. The file tools run on the blocking pool.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use anyhow::anyhow;
+use serde_json::{Value, json};
+
+use super::Agent;
+use crate::hooks::Call;
+use crate::tools::kind::{Builtin, LongOutput, Tool};
+use crate::tools::{self, bash, fs, mcp};
+
+/// Runs a file tool on a thread of the blocking pool, so that the agents, the timers and the
+/// signal handler go on while it reads, and several reads of one answer run at the same time.
+pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce(Value) -> anyhow::Result<T> + Send + 'static, args: &Value) -> anyhow::Result<T> {
+    let args = args.clone();
+    tools::on_blocking_pool(move || work(args), " Use a smaller path or a narrower pattern.").await
+}
+
+/// A long output with its file kept, on a thread of the blocking pool, as the file can hold up to
+/// `file_bytes`. A short output stays as it is and touches no disk.
+async fn kept(store: &Arc<tools::output::Store>, text: String) -> String {
+    if !store.needs_file(text.len()) {
+        return text;
+    }
+    let store = store.clone();
+    tools::on_blocking_pool(move || Ok(store.keep(text)), "").await.unwrap_or_else(|e| format!("Error: the long output was lost: {e:#}"))
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Output {
+    pub text: String,
+    pub is_error: bool,
+    /// False for a call that the harness or a hook refused before the tool ran.
+    pub ran: bool,
+}
+
+impl Output {
+    pub fn refused(text: String) -> Output {
+        Output { text, is_error: true, ran: false }
+    }
+}
+
+impl Agent {
+    /// The result of a tool that ran, as a digest if it is long and the tool has no limit of its
+    /// own, with its /tmp folder shown as /tmp.
+    async fn outcome(&self, tool: &Tool, result: anyhow::Result<String>) -> Output {
+        let (text, is_error) = match result {
+            Ok(text) => (text, false),
+            Err(e) => (format!("Error: {e:#}"), true),
+        };
+        let text = if tool.long_output() == LongOutput::Digest { kept(&self.shared.output, text).await } else { text };
+        Output { text: self.shared.tmp.show(&text), is_error, ran: true }
+    }
+
+    async fn denied(&self, tool: &Tool, args: &Value) -> Option<Output> {
+        let name = tool.name();
+        let call = Call { name: &name, tool: Some(tool), args, cwd: &self.cwd, session_id: &self.session.id };
+        let reason = self.hooks.before_tool(&call).await?;
+        Some(Output::refused(self.shared.tmp.show(&format!("Error: {reason}"))))
+    }
+
+    pub(super) async fn run_reading(&self, tool: &Tool, args: &Value) -> Output {
+        // One /tmp for the file tools and the commands, before the fence judges the path.
+        let args = match self.shared.tmp.map_args(tool, args) {
+            Ok(mapped) => mapped,
+            Err(e) => return Output::refused(format!("Error: {e}")),
+        };
+        let args = &args;
+        if let Some(denied) = self.denied(tool, args).await {
+            return denied;
+        }
+        let (cwd, view) = (self.cwd.clone(), self.shared.view.clone());
+        let server = |args: &Value| -> anyhow::Result<Arc<mcp::Client>> {
+            let wanted = args["server"].as_str().unwrap_or("");
+            self.shared.mcp.iter().find(|c| c.name == wanted).cloned().ok_or_else(|| anyhow!("no MCP server \"{wanted}\""))
+        };
+        let result = match tool {
+            Tool::Builtin(Builtin::Read) => {
+                let budget = self.shared.output.read_bytes();
+                blocking(move |a| fs::read(&cwd, &view, &a, budget), args).await
+            }
+            Tool::Builtin(Builtin::Glob) => blocking(move |a| fs::glob(&cwd, &view, &a), args).await,
+            Tool::Builtin(Builtin::Grep) => blocking(move |a| fs::grep(&cwd, &view, &a), args).await,
+            Tool::Builtin(Builtin::Skill) => tools::load_skill(&self.skills, args["name"].as_str().unwrap_or("")).map_err(|e| anyhow!(e)),
+            Tool::Builtin(Builtin::JobOutput) => bash::job_output(&self.jobs, args).await,
+            Tool::Builtin(Builtin::JobList) => Ok(bash::job_list(&self.jobs)),
+            Tool::Builtin(kind @ (Builtin::ListMcpResources | Builtin::ListMcpResourceTemplates | Builtin::ReadMcpResource)) => match server(args) {
+                Ok(client) => {
+                    let mut params = json!({});
+                    if let Some(cursor) = args["cursor"].as_str() {
+                        params["cursor"] = json!(cursor);
+                    }
+                    let method = match kind {
+                        Builtin::ListMcpResources => "resources/list",
+                        Builtin::ListMcpResourceTemplates => "resources/templates/list",
+                        _ => {
+                            params["uri"] = args["uri"].clone();
+                            "resources/read"
+                        }
+                    };
+                    client.resource_request(method, params).await
+                }
+                Err(e) => Err(e),
+            },
+            Tool::Mcp { server, tool: name } => match self.shared.mcp.iter().find(|c| c.name == *server) {
+                Some(client) => {
+                    let (text, is_error) = client.call(name, args.clone()).await;
+                    if is_error { Err(anyhow!("{}", text.trim_start_matches("Error: "))) } else { Ok(text) }
+                }
+                None => Err(anyhow!("there is no tool \"{}\"", tool.name())),
+            },
+            other => Err(anyhow!("there is no tool \"{}\"", other.name())),
+        };
+        self.outcome(tool, result).await
+    }
+
+    pub(super) async fn run_changing(&mut self, tool: &Tool, args: &Value) -> Output {
+        let args = match self.shared.tmp.map_args(tool, args) {
+            Ok(mapped) => mapped,
+            Err(e) => return Output::refused(format!("Error: {e}")),
+        };
+        if let Some(denied) = self.denied(tool, &args).await {
+            return denied;
+        }
+        if tool.is(Builtin::Bash)
+            && let Err(e) = self.sandbox()
+        {
+            return Output::refused(format!("Error: {e:#}"));
+        }
+        let result = self.execute(tool, &args).await;
+        self.outcome(tool, result).await
+    }
+
+    fn sandbox(&self) -> anyhow::Result<bash::Sandbox> {
+        let runner = self.shared.runner.clone().ok_or_else(|| anyhow!("no sandbox is available for commands (no runner and no bwrap), so the command does not run"))?;
+        let failures = self.shared.config.sandbox.failure_signatures.clone();
+        let writable = self.shared.writable;
+        let kept = self.shared.output.place_for_commands(writable);
+        let own = self.shared.config.sandbox.places_to_bind();
+        Ok(bash::Sandbox { runner, failures, writable, cwd: self.shared.cwd.clone(), start: self.cwd.clone(), kept, own })
+    }
+
+    async fn execute(&mut self, tool: &Tool, args: &Value) -> anyhow::Result<String> {
+        let (cwd, view) = (self.cwd.clone(), self.shared.view.clone());
+        let root = self.shared.cwd.clone();
+        match tool {
+            Tool::Builtin(Builtin::Bash) => bash::bash(&self.jobs, &self.sandbox()?, args).await,
+            Tool::Builtin(Builtin::JobKill) => bash::job_kill(&self.jobs, args),
+            Tool::Builtin(Builtin::Write) => {
+                let (writable, own) = (self.shared.writable, self.shared.tmp.own.clone());
+                blocking(move |a| fs::write(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), writable, view: &view }, &a), args).await
+            }
+            Tool::Builtin(Builtin::Edit) => {
+                let (writable, own) = (self.shared.writable, self.shared.tmp.own.clone());
+                blocking(move |a| fs::edit(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), writable, view: &view }, &a), args).await
+            }
+            Tool::Builtin(Builtin::ReadImage) => {
+                let (text, url) = blocking(move |a| fs::read_image(&cwd, &view, &a), args).await?;
+                self.images.push(json!({"role": "user", "content": [{"type": "text", "text": "The image of read_image:"}, {"type": "image_url", "image_url": {"url": url}}]}));
+                Ok(text)
+            }
+            Tool::Builtin(Builtin::WorkingDirectory) => self.working_directory(args),
+            Tool::Builtin(Builtin::TodoWrite) => {
+                let todos = args["todos"].as_array().cloned().unwrap_or_default();
+                self.session.todo_write(&Value::Array(todos.clone()));
+                let count = |s: &str| todos.iter().filter(|t| t["status"] == s).count();
+                Ok(format!("Updated todo list: {} pending, {} in progress, {} completed.", count("pending"), count("in_progress"), count("completed")))
+            }
+            Tool::Custom(name) => {
+                let call = Call { name, tool: Some(tool), args, cwd: &cwd, session_id: &self.session.id };
+                self.hooks.call_tool(&call).await.unwrap_or_else(|| Err(anyhow!("there is no tool \"{name}\"")))
+            }
+            Tool::Builtin(Builtin::WaitAgent) => Ok(self.wait_agent(args).await),
+            Tool::Builtin(Builtin::ListAgents) => {
+                let mut lines = vec!["lead [running] - root agent".to_string()];
+                for h in &self.helpers {
+                    let state = if h.running.load(Ordering::SeqCst) { "running" } else { "inactive" };
+                    lines.push(format!("{} [{state}] - {}", h.name, h.label));
+                }
+                Ok(lines.join("\n"))
+            }
+            Tool::Builtin(Builtin::SendMessage) => {
+                let to = args["agent"].as_str().unwrap_or("");
+                let message = args["message"].as_str().unwrap_or("").to_string();
+                let helper = self.helpers.iter().find(|h| h.name == to).ok_or_else(|| anyhow!("no agent {to}. list_agents shows them."))?;
+                helper.tx.send(message).map_err(|_| anyhow!("the agent {to} has ended"))?;
+                // Only after a good send: the lead waits for each helper that runs.
+                helper.running.store(true, Ordering::SeqCst);
+                Ok(format!("message delivered to agent {to}"))
+            }
+            Tool::StartHelper(name) => self.start_helper(name, args),
+            other => Err(anyhow!("there is no tool \"{}\"", other.name())),
+        }
+    }
+
+    async fn wait_agent(&mut self, args: &Value) -> String {
+        let limit = args["timeout_ms"].as_u64().unwrap_or(30_000).clamp(10_000, 3_600_000);
+        let mut got = !self.pending.is_empty();
+        while let Ok(n) = self.notices.try_recv() {
+            self.pending.push(n);
+            got = true;
+        }
+        if !got && let Ok(Some(n)) = tokio::time::timeout(Duration::from_millis(limit), self.notices.recv()).await {
+            self.pending.push(n);
+            got = true;
+        }
+        json!({"timedOut": !got}).to_string()
+    }
+
+    fn working_directory(&mut self, args: &Value) -> anyhow::Result<String> {
+        let Some(target) = args["cd"].as_str() else { return Ok(format!("Current folder: {}", self.cwd.display())) };
+        let path = fs::resolve(&self.cwd, target).canonicalize().map_err(|e| anyhow!("cannot enter \"{target}\": {e}"))?;
+        if !path.is_dir() {
+            return Err(anyhow!("\"{}\" is not a folder", path.display()));
+        }
+        if !path.starts_with(&self.shared.cwd) {
+            return Err(anyhow!("\"{}\" is outside the work folder {}. Use paths for other folders instead.", path.display(), self.shared.cwd.display()));
+        }
+        self.cwd = path;
+        self.session.agent_cwd(&self.cwd);
+        Ok(format!("Current folder: {}", self.cwd.display()))
+    }
+}

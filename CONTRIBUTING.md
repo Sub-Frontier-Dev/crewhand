@@ -1,0 +1,48 @@
+# Contributing
+
+Thank you for your interest in crewhand. Bug reports, fixes and ideas are welcome.
+
+## Build and test
+
+You need Rust 1.92 or newer and git. To run a worker by hand you also need `bwrap` (bubblewrap). See the [README](README.md).
+
+```sh
+cargo build
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+The tests need no model server. They use a scripted fake server.
+
+## How the code is laid out
+
+- `src/cli.rs`: the command line.
+- `src/config.rs`: every setting, its default and its check.
+- `src/worker.rs` and `src/agent/`: the start of a worker and the loop of an agent.
+- `src/tools/`: the built-in tools, with one table of them in `kind.rs`.
+- `src/hooks/`: the points where other code can act on the loop.
+
+[docs/architecture.md](docs/architecture.md) explains more.
+
+## A good pull request
+
+- It does one thing, and it says why in the description.
+- It has a test. For a bug, the test fails without the fix. It covers the whole class of inputs that fail the same way, not only the case that you saw.
+- It keeps the tests green, and `cargo clippy --all-targets` shows no warning.
+- It updates the documents that it touches: the files in `docs/`, the [README](README.md) and [examples/crewhand.yaml](examples/crewhand.yaml).
+- It leaves the files in `tests/golden` as they are, unless it changes on purpose what a worker sends to a model or writes to a session file. The pull request then says so.
+- The core of crewhand knows no single orchestrator. A feature for one orchestrator becomes a general mechanism, such as a config field or a hook.
+- Comments say why the code does something. The code shows what it does.
+
+## Changes written with AI
+
+Changes written with the help of an AI tool are welcome. A person must understand each line, and must have run the tests. You are responsible for what you send.
+
+Name no AI tool as an author or co-author. A commit or a pull request has no `Co-Authored-By` line for a tool, and no line such as "Generated with". This also holds if your tool adds such a line by default. The developer who submits a change is its author and is responsible for all of it.
+
+[AGENTS.md](AGENTS.md) holds the stricter rules for AI agents that work on this repository.
+
+## License
+
+By contributing, you agree that your work is under the license of the project, the GNU Affero General Public License, version 3.

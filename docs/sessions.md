@@ -1,0 +1,39 @@
+# Session files
+
+Each agent of a worker writes one session file: `SESSIONS/ID/session.v4.jsonl.zstd`. `SESSIONS` is `sessions.dir` of the config. The id of a main agent starts with `session-`. A helper has a plain UUID, so a search for the session of a worker never finds a helper.
+
+Other programs read these files, such as scratchcrew, so a field must not change its meaning. The number in the file name is the version of the format.
+
+## The file
+
+Each record is one line of JSON, compressed as a zstd frame of its own. The frames of a file decode as one text, so `zstd -dc FILE` shows all records, and a reader sees each record as soon as it is written. A frame that a crash cut off ends the text, and the records before it stay.
+
+Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first line is the head of the session: `{"type": "session", "version": 4, "id": ..., "createdAt": ..., "cwd": ..., "isSeeded": false, "delegationDepth": 0 or 1}`.
+
+## Record kinds
+
+| Kind | Data |
+|---|---|
+| `system/message` | the system prompt, at the start |
+| `user/message` | `content`, and `source.kind`: `user`, `instructions`, `runtime-context`, `skill-catalog`, `notice` or `image` |
+| `turn/start`, `turn/end` | `turn`, and at the end `reason`: `{"kind": "completed"}` or `{"kind": "error", "error": {"message", "code"}}` |
+| `step/start`, `step/end` | `turn`, `step` |
+| `request/header` | the settings of the requests (`provider`, `model`, `reasoningEffort`, `maxTokens`) and the tool schemas, when they change |
+| `request/context` | `provider`, `model`, `contextWindow` |
+| `assistant/message` | the parts of an answer (`reasoning`, `text`, `tool-call`), the field of the reasoning, the finish reason and the token usage |
+| `tool/call` | `callId`, `name`, and the arguments as the model wrote them |
+| `tool/result` | `toolCallId`, `isError` and the text of the result |
+| `compaction/start`, `compaction/end` | a compaction and whether it failed |
+| `compaction/prune` | a shorter text for an earlier tool result |
+| `compaction/summary` | the summary, its usage, the kept records and the checkpoint message |
+| `todo/write` | the task list of the model |
+| `agent/cwd` | the new folder after `working_directory` |
+| `subagent/catalog` | a helper: its session id, name, label, start tool and folder |
+
+## Continuing a session
+
+`crewhand run --resume ID` reads the records back into the history: the messages, the folder, the prompt tokens of the last request and the helpers. A tool call without a result, for example after a stop, gets a closing result, so that the history stays valid for the model server.
+
+## Readers to keep working
+
+The orchestrator [scratchcrew](https://github.com/Sub-Frontier-Dev/scratchcrew) reads these files for its dashboard and its worker commands. It finds a session by a mark in its input and sums the tokens. It reads the kinds `session`, `system/message`, `user/message`, `step/start`, `request/header`, `request/context`, `assistant/message`, `tool/result` and `compaction/summary`. A change of one of them must keep it working.

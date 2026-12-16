@@ -1,0 +1,1 @@
+Start independent helpers ({tools}) in one answer, then go on with your own work. When only their results are left, end your turn: each result starts a new turn. Collect the results that your task needs before your final answer.
