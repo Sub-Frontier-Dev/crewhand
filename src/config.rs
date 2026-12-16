@@ -554,6 +554,24 @@ pub enum HookEvent {
     AfterTool,
     /// After an answer without tool calls. The hook can send a message, and the agent goes on.
     AfterAnswer,
+    /// Before the first request of a run of the main agent. The hook only hears of it.
+    RunStart,
+    /// After the turn of the main agent ended, with its status and its final text.
+    RunEnd,
+    /// Before a summary replaces the older messages. The hook can add instructions for the summary.
+    BeforeCompact,
+    /// After a summary replaced the older messages. The hook can add a message after it.
+    AfterCompact,
+}
+
+impl HookEvent {
+    /// The event concerns one tool call, so that a list of tools can choose the calls of a hook.
+    pub fn has_tool(self) -> bool {
+        match self {
+            HookEvent::BeforeTool | HookEvent::AfterTool => true,
+            HookEvent::AfterAnswer | HookEvent::RunStart | HookEvent::RunEnd | HookEvent::BeforeCompact | HookEvent::AfterCompact => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -736,9 +754,9 @@ impl Config {
             if hook.timeout_secs == 0 {
                 bail!("a hook of {:?} has timeout_secs 0, so it could never end in time. Give it at least 1", hook.event);
             }
-            // An answer has no tool, so a list of tools would keep the hook from every answer.
-            if hook.event == HookEvent::AfterAnswer && !hook.tools.is_empty() {
-                bail!("a hook of after_answer has tools, but an answer has no tool. Remove the list");
+            // An event without a tool would never match the list, so the hook would never run.
+            if !hook.event.has_tool() && !hook.tools.is_empty() {
+                bail!("a hook of {:?} has tools, but that event has no tool call. Remove the list", hook.event);
             }
             for pattern in &hook.tools {
                 globset::Glob::new(pattern).with_context(|| format!("the tool pattern {pattern} of a hook is not valid"))?;

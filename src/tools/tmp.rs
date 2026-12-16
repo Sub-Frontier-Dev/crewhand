@@ -107,9 +107,9 @@ impl TmpView {
         };
         let mut out = args.clone();
         for key in keys {
-            match &mut out[*key] {
-                Value::String(text) => *text = self.map(text, writes)?,
-                Value::Array(items) => {
+            match out.get_mut(*key) {
+                Some(Value::String(text)) => *text = self.map(text, writes)?,
+                Some(Value::Array(items)) => {
                     for item in items.iter_mut() {
                         if let Value::String(text) = item {
                             *text = self.map(text, writes)?;
@@ -285,5 +285,21 @@ mod tests {
         assert_eq!(bash, json!({"command": "cat /tmp/a", "workdir": "/c/workers/tmp/coder-x.1"}), "the command itself runs in the sandbox");
         let web = json!({"url": "/tmp/a"});
         assert_eq!(v.map_args(&Tool::parse("mcp__web__web_fetch").unwrap(), &web).unwrap(), web);
+    }
+
+    #[test]
+    fn a_path_key_that_the_call_leaves_out_stays_out() {
+        // A hook reads the arguments as the model gave them, and a null in place of a missing key
+        // is a value that the schema of the tool refuses.
+        let v = view();
+        for (tool, args, mapped) in [
+            ("read", json!({"file_path": "/tmp/c"}), json!({"file_path": "/c/workers/tmp/coder-x.1/c"})),
+            ("read", json!({"paths": ["/tmp/a"]}), json!({"paths": ["/c/workers/tmp/coder-x.1/a"]})),
+            ("grep", json!({"pattern": "x"}), json!({"pattern": "x"})),
+            ("glob", json!({"pattern": "*.rs"}), json!({"pattern": "*.rs"})),
+            ("bash", json!({"command": "ls"}), json!({"command": "ls"})),
+        ] {
+            assert_eq!(v.map_args(&Tool::parse(tool).unwrap(), &args).unwrap(), mapped, "{tool} {args}");
+        }
     }
 }

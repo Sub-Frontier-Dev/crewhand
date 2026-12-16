@@ -3,8 +3,8 @@
 //! format of each event, which the structs here define.
 //!
 //! A `before_tool` hook guards, so it fails closed: a program that cannot start, fails, passes its
-//! time limit or answers something else denies the call. An `after_tool` or `after_answer` hook
-//! only adds text, so it fails open: such a failure is a warning, and the loop goes on.
+//! time limit or answers something else denies the call. Its allow can carry corrected arguments. The hooks of the other events only add
+//! text or hear of an event, so they fail open: such a failure is a warning, and the loop goes on.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,8 +13,9 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Answer, Call, Done, Facts, Hook, Pending, ToolHandler};
+use super::{Answer, Call, Compaction, Done, Ended, Facts, Hook, Pending, Run, ToolHandler, ToolVerdict};
 use crate::config::{HookEvent, HookSpec, ToolSpec};
+use crate::worker::Status;
 
 #[derive(Serialize)]
 struct Input<'a> {
@@ -35,6 +36,12 @@ struct Input<'a> {
     text: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cut_at_limit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Status>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'a str>,
 }
 
 /// The answer of a `before_tool` hook. An empty output allows the call.
@@ -44,6 +51,8 @@ struct Decision {
     decision: Verdict,
     /// Why the call is denied: the model reads it.
     reason: Option<String>,
+    /// The arguments that an allowed call runs with in place of its own.
+    arguments: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
@@ -67,6 +76,25 @@ struct Next {
     #[serde(rename = "continue")]
     message: Option<String>,
 }
+
+/// The answer of a `before_compact` hook. An empty output adds nothing.
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ForSummary {
+    instructions: Option<String>,
+}
+
+/// The answer of an `after_compact` hook. An empty output adds nothing.
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct AfterSummary {
+    message: Option<String>,
+}
+
+/// The answer of a hook that only hears of an event: an empty output or `{}`.
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Heard {}
 
 /// What a program gave: its output if it ended with status 0, else why it failed. An output over
 /// `most` bytes is a failure too: crewhand keeps no more of any output.
@@ -137,26 +165,53 @@ impl CommandHook {
     fn name(&self) -> &str {
         self.spec.command.first().map_or("", String::as_str)
     }
+
+    /// Runs a hook that adds a text, and gives the text. A failure is a warning.
+    async fn ask_text<T: for<'de> Deserialize<'de>>(&self, input: Input<'_>, text: impl FnOnce(T) -> Option<String>) -> Option<String> {
+        if !self.sees(input.event, None) {
+            return None;
+        }
+        let event = input.event;
+        match run(&self.spec.command, &self.work, self.input(input), self.limit(), self.most).await.and_then(|out| parse::<T>(&out)) {
+            Ok(answer) => answer.and_then(text).filter(|t| !t.trim().is_empty()),
+            Err(why) => {
+                eprintln!("crewhand: the hook {} of {event:?} added nothing: {why}", self.name());
+                None
+            }
+        }
+    }
+
+    /// Runs a hook that only hears of an event. A failure is a warning.
+    async fn tell(&self, input: Input<'_>) {
+        if !self.sees(input.event, None) {
+            return;
+        }
+        let event = input.event;
+        if let Err(why) = run(&self.spec.command, &self.work, self.input(input), self.limit(), self.most).await.and_then(|out| parse::<Heard>(&out)) {
+            eprintln!("crewhand: the hook {} of {event:?} failed: {why}", self.name());
+        }
+    }
 }
 
 fn base<'a>(event: HookEvent, session_id: &'a str, cwd: &'a Path) -> Input<'a> {
-    Input { event, session_id, cwd, tool: None, arguments: None, result: None, is_error: None, ran: None, text: None, cut_at_limit: None }
+    Input { event, session_id, cwd, tool: None, arguments: None, result: None, is_error: None, ran: None, text: None, cut_at_limit: None, status: None, error: None, summary: None }
 }
 
 impl Hook for CommandHook {
-    fn before_tool<'a>(&'a self, call: &'a Call<'a>) -> Pending<'a, Option<String>> {
+    fn before_tool<'a>(&'a self, call: &'a Call<'a>) -> Pending<'a, ToolVerdict> {
         Box::pin(async move {
             if !self.sees(HookEvent::BeforeTool, Some(call.name)) {
-                return None;
+                return ToolVerdict::Allow;
             }
             let input = self.input(Input { tool: Some(call.name), arguments: Some(call.args), ..base(HookEvent::BeforeTool, call.session_id, call.cwd) });
-            let failed = |why: String| Some(format!("the hook {} cannot check this call ({why}), so it does not run", self.name()));
+            let failed = |why: String| ToolVerdict::Deny(format!("the hook {} cannot check this call ({why}), so it does not run", self.name()));
             match run(&self.spec.command, &self.work, input, self.limit(), self.most).await {
                 Err(why) => failed(why),
                 Ok(out) => match parse::<Decision>(&out) {
-                    Ok(None) | Ok(Some(Decision { decision: Verdict::Allow, .. })) => None,
-                    Ok(Some(Decision { decision: Verdict::Deny, reason })) => {
-                        Some(reason.filter(|r| !r.trim().is_empty()).unwrap_or_else(|| format!("the hook {} denies this call", self.name())))
+                    Ok(None) | Ok(Some(Decision { decision: Verdict::Allow, arguments: None, .. })) => ToolVerdict::Allow,
+                    Ok(Some(Decision { decision: Verdict::Allow, arguments: Some(arguments), .. })) => ToolVerdict::Change(Value::Object(arguments)),
+                    Ok(Some(Decision { decision: Verdict::Deny, reason, .. })) => {
+                        ToolVerdict::Deny(reason.filter(|r| !r.trim().is_empty()).unwrap_or_else(|| format!("the hook {} denies this call", self.name())))
                     }
                     Err(why) => failed(why),
                 },
@@ -202,6 +257,22 @@ impl Hook for CommandHook {
                 }
             }
         })
+    }
+
+    fn before_compact<'a>(&'a mut self, c: &'a Compaction<'a>) -> Pending<'a, Option<String>> {
+        Box::pin(self.ask_text(base(HookEvent::BeforeCompact, c.session_id, c.cwd), |a: ForSummary| a.instructions))
+    }
+
+    fn after_compact<'a>(&'a mut self, c: &'a Compaction<'a>) -> Pending<'a, Option<String>> {
+        Box::pin(self.ask_text(Input { summary: c.summary, ..base(HookEvent::AfterCompact, c.session_id, c.cwd) }, |a: AfterSummary| a.message))
+    }
+
+    fn run_start<'a>(&'a mut self, run: &'a Run<'a>) -> Pending<'a, ()> {
+        Box::pin(self.tell(base(HookEvent::RunStart, run.session_id, run.cwd)))
+    }
+
+    fn run_end<'a>(&'a mut self, run: &'a Run<'a>, ended: &'a Ended<'a>) -> Pending<'a, ()> {
+        Box::pin(self.tell(Input { status: Some(ended.status), text: Some(ended.text), error: ended.error, ..base(HookEvent::RunEnd, run.session_id, run.cwd) }))
     }
 }
 
@@ -291,13 +362,17 @@ mod tests {
         // A guard that prints more than crewhand reads denies: its answer cannot be read whole.
         let long = format!(r#"{{"decision": "allow", "reason": "{}"}}"#, "x".repeat(200));
         let tight = CommandHook::new(&spec(HookEvent::BeforeTool, program(&dir, "long", &long, 0), &[]), &dir, 100);
-        assert!(tight.before_tool(&call("write")).await.is_some_and(|why| why.contains("more than 100 bytes")), "a cut answer denies");
-        assert_eq!(check(program(&dir, "empty", "", 0), &[]).before_tool(&call("write")).await, None, "empty output allows");
-        assert_eq!(check(program(&dir, "allow", r#"{"decision": "allow"}"#, 0), &[]).before_tool(&call("write")).await, None);
+        let denied = |verdict: ToolVerdict| match verdict {
+            ToolVerdict::Deny(why) => why,
+            other => panic!("not denied: {other:?}"),
+        };
+        assert!(denied(tight.before_tool(&call("write")).await).contains("more than 100 bytes"), "a cut answer denies");
+        assert_eq!(check(program(&dir, "empty", "", 0), &[]).before_tool(&call("write")).await, ToolVerdict::Allow, "empty output allows");
+        assert_eq!(check(program(&dir, "allow", r#"{"decision": "allow"}"#, 0), &[]).before_tool(&call("write")).await, ToolVerdict::Allow);
         let deny = check(program(&dir, "deny", r#"{"decision": "deny", "reason": "not /x"}"#, 0), &["write", "mcp__*"]);
-        assert_eq!(deny.before_tool(&call("write")).await.as_deref(), Some("not /x"));
-        assert_eq!(deny.before_tool(&call("mcp__web__fetch")).await.as_deref(), Some("not /x"));
-        assert_eq!(deny.before_tool(&call("read")).await, None, "a tool that the hook does not see");
+        assert_eq!(deny.before_tool(&call("write")).await, ToolVerdict::Deny("not /x".into()));
+        assert_eq!(deny.before_tool(&call("mcp__web__fetch")).await, ToolVerdict::Deny("not /x".into()));
+        assert_eq!(deny.before_tool(&call("read")).await, ToolVerdict::Allow, "a tool that the hook does not see");
         let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("deny.in")).unwrap()).unwrap();
         assert_eq!(seen, json!({"event": "before_tool", "session_id": "s-1", "cwd": dir, "tool": "mcp__web__fetch", "arguments": {"file_path": "/x"}}));
         for (name, command) in [
@@ -305,10 +380,19 @@ mod tests {
             ("garbage", program(&dir, "garbage", "yes", 0)),
             ("unknown field", program(&dir, "extra", r#"{"decision": "allow", "why": 1}"#, 0)),
             ("no program", vec!["/no/such/program".to_string()]),
+            ("arguments that are no object", program(&dir, "list", r#"{"decision": "allow", "arguments": ["/y"]}"#, 0)),
+            ("arguments as text", program(&dir, "text", r#"{"decision": "allow", "arguments": "{\"file_path\": \"/y\"}"}"#, 0)),
+            ("a hook that hangs", vec!["sleep".to_string(), "30".to_string()]),
         ] {
-            let denied = check(command, &[]).before_tool(&call("write")).await;
-            assert!(denied.as_deref().is_some_and(|d| d.contains("cannot check this call")), "{name}: {denied:?}");
+            let mut hook = check(command, &[]);
+            hook.spec.timeout_secs = 1;
+            let why = denied(hook.before_tool(&call("write")).await);
+            assert!(why.contains("cannot check this call"), "{name}: {why}");
         }
+        let fix = check(program(&dir, "fix", r#"{"decision": "allow", "arguments": {"file_path": "/y"}}"#, 0), &[]);
+        assert_eq!(fix.before_tool(&call("write")).await, ToolVerdict::Change(json!({"file_path": "/y"})));
+        let both = check(program(&dir, "both", r#"{"decision": "deny", "reason": "no", "arguments": {"file_path": "/y"}}"#, 0), &[]);
+        assert_eq!(both.before_tool(&call("write")).await, ToolVerdict::Deny("no".into()), "a denial with arguments stays a denial");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -326,11 +410,25 @@ mod tests {
         assert_eq!((seen["result"].clone(), seen["is_error"].clone(), seen["ran"].clone()), (json!("out"), json!(true), json!(true)));
         let mut broken = CommandHook::new(&spec(HookEvent::AfterTool, program(&dir, "broken", "", 1), &[]), &dir, 1 << 20);
         assert_eq!(broken.after_tool(&call, &done, &facts).await, None);
-        assert_eq!(note.before_tool(&call).await, None, "a hook of another event");
+        assert_eq!(note.before_tool(&call).await, ToolVerdict::Allow, "a hook of another event");
         let mut next = CommandHook::new(&spec(HookEvent::AfterAnswer, program(&dir, "next", r#"{"continue": "Check the tests."}"#, 0), &[]), &dir, 1 << 20);
         let answer = |has_calls| Answer { text: "done", cut_at_limit: false, has_calls, cwd: &dir, session_id: "s" };
         assert_eq!(next.after_answer(&answer(false)).await.as_deref(), Some("Check the tests."));
         assert_eq!(next.after_answer(&answer(true)).await, None, "an answer with calls goes on anyway");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_hook_of_the_end_gets_the_status_and_the_error_of_a_failed_turn() {
+        let dir = std::env::temp_dir().join(format!("crewhand-hook-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut end = CommandHook::new(&spec(HookEvent::RunEnd, program(&dir, "end", "{}", 0), &[]), &dir, 1 << 20);
+        let run = Run { cwd: &dir, session_id: "s-9" };
+        end.run_start(&run).await;
+        assert!(!dir.join("end.in").exists() || std::fs::read_to_string(dir.join("end.in")).unwrap().is_empty(), "a hook of another event does not run");
+        end.run_end(&run, &Ended { status: Status::TimedOut, text: "", error: Some("the turn reached its time limit of 9 s") }).await;
+        let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("end.in")).unwrap()).unwrap();
+        assert_eq!(seen, json!({"event": "run_end", "session_id": "s-9", "cwd": dir, "status": "timed_out", "text": "", "error": "the turn reached its time limit of 9 s"}));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

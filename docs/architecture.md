@@ -8,14 +8,14 @@ crewhand is one Rust crate: a library and the binary `crewhand`. This page shows
 crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
 ```
 
-`cli.rs` builds a `worker::Setup`: the config, the work folder, the permission, the sandbox runner and extra extensions. Code that uses crewhand as a library builds one too. `worker::run` connects the MCP servers, adds the hooks of the config, builds the agent, runs one turn and gives a `worker::Outcome`. `worker::drive` runs it on a runtime of one thread, handles SIGTERM and SIGINT, and stops every child process at the end.
+`cli.rs` builds a `worker::Setup`: the config, the work folder, the permission, the sandbox runner and extra extensions. Code that uses crewhand as a library builds one too. `worker::run` connects the MCP servers, adds the hooks of the config, builds the agent, runs one turn between the `run_start` and `run_end` hooks, and gives a `worker::Outcome`. `worker::drive` runs it on a runtime of one thread, handles SIGTERM and SIGINT, and stops every child process at the end.
 
 ## One turn
 
 `agent::Agent::run_turn` repeats steps until the model answers without a tool call:
 
 1. Deliver waiting notices, such as the end of a background job or of a helper.
-2. Compact the history if it is too long (`compact.rs`). Cut long tool results if that is enough. Otherwise summarize the older messages, with a request that looks like the last one so that the server can use its prompt cache.
+2. Compact the history if it is too long (`compact.rs`). Cut long tool results if that is enough. Otherwise summarize the older messages, with a request that looks like the last one so that the server can use its prompt cache. The `before_compact` and `after_compact` hooks run around a summary.
 3. Send the request (`llm.rs`): the system prompt, the history and the tool schemas, streamed, with retries.
 4. Record the answer in the session (`session.rs`).
 5. Ask the `after_answer` hooks. An answer without calls ends the turn, unless a hook sends a message or helpers still run.

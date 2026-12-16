@@ -68,6 +68,8 @@ tool_output:
 # hooks:
 #   - {event: before_tool, command: [./policy.sh], tools: [write, edit, bash]}
 #   - {event: after_answer, command: [./check-report.sh]}
+#   - {event: after_compact, command: [./restate-task.sh]}
+#   - {event: run_end, command: [./log-run.sh]}
 
 # A tool that a program runs. See docs/hooks.md:
 # tools:

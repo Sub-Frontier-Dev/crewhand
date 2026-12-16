@@ -22,7 +22,7 @@ Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first 
 | `request/context` | `provider`, `model`, `contextWindow` |
 | `assistant/message` | the parts of an answer (`reasoning`, `text`, `tool-call`), the field of the reasoning, the finish reason and the token usage |
 | `tool/call` | `callId`, `name`, and the arguments as the model wrote them |
-| `tool/result` | `toolCallId`, `isError` and the text of the result |
+| `tool/result` | `toolCallId`, `isError` and the text of the result. `arguments` holds the arguments that the call ran with, if they differ from those of `tool/call`, for example after a correction by a hook or of a wrong name of a parameter. |
 | `compaction/start`, `compaction/end` | a compaction and whether it failed |
 | `compaction/prune` | a shorter text for an earlier tool result |
 | `compaction/summary` | the summary, its usage, the kept records and the checkpoint message |

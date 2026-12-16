@@ -78,7 +78,7 @@ pub fn first_kept(history: &[Held], retain: u64) -> usize {
 #[cfg(test)]
 pub fn is_summary_request(body: &Value) -> bool {
     let last = body["messages"].as_array().and_then(|m| m.last());
-    last.is_some_and(|m| m["role"] == "user" && m["content"] == Text::CompactionRequest.default_text())
+    last.is_some_and(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with(Text::CompactionRequest.default_text())))
 }
 
 pub fn is_overflow(error: &str) -> bool {
@@ -155,8 +155,8 @@ pub fn due(history: &[Held], sent_len: usize, last_prompt: u64, spec: &Spec, for
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Pruned,
-    /// A summary replaced the older messages. The facts of the session follow it again.
-    Summarized,
+    /// This summary replaced the older messages. The facts of the session follow it again.
+    Summarized(String),
 }
 
 fn prune_from(h: &mut History<'_>, from: usize) {
@@ -180,27 +180,38 @@ fn prunable(messages: &[Held]) -> u64 {
     messages.iter().filter(|held| held.message["role"] == "tool").filter_map(saving).sum()
 }
 
-/// A summary goes first and only the kept messages are pruned after it, because pruning changes
-/// the history and a summary request after it would miss the prompt cache of the server. Only a
-/// request that the server refused as too long prunes everything first.
-pub async fn run(mut h: History<'_>, m: Model<'_>, measure: u64, force: bool, system: String, tools: Vec<Value>) -> anyhow::Result<Outcome> {
-    let spec = m.spec();
+/// Prunes the long tool results if that is enough, and gives the first message that stays after a
+/// summary if it is not. A summary goes first and only the kept messages are pruned after it,
+/// because pruning changes the history and a summary request after it would miss the prompt cache
+/// of the server. Only a request that the server refused as too long prunes everything first.
+pub fn prune_or_cut(h: &mut History<'_>, spec: &Spec, measure: u64, force: bool) -> Option<usize> {
     if force || measure.saturating_sub(prunable(h.messages)) < spec.threshold {
-        prune_from(&mut h, 0);
+        prune_from(h, 0);
         if !force {
-            return Ok(Outcome::Pruned);
+            return None;
         }
     }
     let cut = first_kept(h.messages, if force { 0 } else { spec.retain });
     if cut == 0 {
-        prune_from(&mut h, 0);
-        return Ok(Outcome::Pruned);
+        prune_from(h, 0);
+        return None;
     }
+    Some(cut)
+}
+
+/// Replaces the messages before `cut` with a summary. `instructions` go after the request for the
+/// summary.
+pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, system: String, tools: Vec<Value>, instructions: Option<String>) -> anyhow::Result<Outcome> {
     let id = uuid::Uuid::new_v4().to_string();
     h.session.compaction_start(&id, h.turn);
     let mut messages = vec![json!({"role": "system", "content": system})];
     messages.extend(h.messages[..cut].iter().map(|held| held.message.clone()));
-    messages.push(json!({"role": "user", "content": m.prompts.get(Text::CompactionRequest)}));
+    let request = m.prompts.get(Text::CompactionRequest);
+    let request = match instructions {
+        Some(more) => format!("{request}\n\n{more}"),
+        None => request.to_string(),
+    };
+    messages.push(json!({"role": "user", "content": request}));
     let reply = summarize(&m, &messages, &tools, h.usage).await?;
     let summary = reply.text.trim().to_string();
     if summary.is_empty() || reply.cut_at_limit() {
@@ -220,7 +231,7 @@ pub async fn run(mut h: History<'_>, m: Model<'_>, measure: u64, force: bool, sy
     prune_from(&mut h, 1);
     *h.last_prompt = 0;
     *h.sent_len = 0;
-    Ok(Outcome::Summarized)
+    Ok(Outcome::Summarized(summary))
 }
 
 /// Asks for the summary with the same tools, model setting and history as the requests of the

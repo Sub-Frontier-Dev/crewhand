@@ -2,7 +2,7 @@
 //! an answer that stopped at the length limit. The config turns each one on (`notes`). Each keeps
 //! its own state for its agent.
 
-use super::{Answer, Call, Done, Facts, Hook, Pending};
+use super::{Answer, Call, Compaction, Done, Facts, Hook, Pending};
 use crate::config::{ContinueAfterLimit, Notes};
 use crate::prompts::{Prompts, Text};
 
@@ -70,8 +70,9 @@ impl Hook for ContextNote {
         Box::pin(async move { note })
     }
 
-    fn compacted(&mut self) {
+    fn after_compact<'a>(&'a mut self, _: &'a Compaction<'a>) -> Pending<'a, Option<String>> {
         self.marks = 0;
+        Box::pin(async { None })
     }
 }
 
@@ -138,8 +139,9 @@ mod tests {
         assert!(first.contains("Time note") && first.contains("Context note: 60%"));
         assert_eq!(p.after(650).await, "r", "no second time note, no mark passed");
         assert!(p.after(900).await.contains("Context note: 90%"));
+        let compaction = Compaction { cwd: Path::new("/"), session_id: "s", summary: Some("") };
         for hook in &mut p.0 {
-            hook.compacted();
+            assert_eq!(hook.after_compact(&compaction).await, None);
         }
         assert!(p.after(500).await.contains("Context note: 50%"));
     }

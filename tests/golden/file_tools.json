@@ -1069,7 +1069,7 @@
             "tool_call_id": "c1-0"
           },
           {
-            "content": "Error: invalid arguments: \"path\" is not a parameter of this tool (valid: file_path, limit, offset, paths, whole). Call the tool again with valid arguments.",
+            "content": "Error: cannot read \"<ROOT>/work/sub/wrong\": not found",
             "role": "tool",
             "tool_call_id": "c1-1"
           },
@@ -2415,10 +2415,13 @@
       },
       {
         "data": {
+          "arguments": {
+            "file_path": "wrong"
+          },
           "message": {
             "content": [
               {
-                "text": "Error: invalid arguments: \"path\" is not a parameter of this tool (valid: file_path, limit, offset, paths, whole). Call the tool again with valid arguments.",
+                "text": "Error: cannot read \"<ROOT>/work/sub/wrong\": not found",
                 "type": "text"
               }
             ],

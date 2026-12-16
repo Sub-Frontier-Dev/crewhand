@@ -1,6 +1,7 @@
 //! The kinds of tools, and the one table of the built-in tools: for each its name, whether it
 //! only reads, and its schema. A tool name from the model is parsed here once, into a `Tool`. The
-//! rest of the harness works with that type, and no other place matches a tool name.
+//! rest of the harness works with that type, and no other place matches a tool name. It also owns
+//! the other names of parameters that a call of a built-in tool may use (`fix_names`).
 
 use serde_json::{Value, json};
 
@@ -158,6 +159,35 @@ impl Tool {
     pub fn is(&self, tool: Builtin) -> bool {
         *self == Tool::Builtin(tool)
     }
+}
+
+/// Names that models give a parameter of a built-in tool in place of the name of its schema.
+const ALIASES: [(&str, &str); 1] = [("path", "file_path")];
+
+/// The arguments of a call of a built-in tool with each name that its schema does not know put
+/// right, where the name has one reading: an alias of a parameter, or a parameter in another
+/// style, such as `filePath` for `file_path`, and the call lacks that parameter. None if no name
+/// changes. `parameters` is the schema of the arguments.
+pub fn fix_names(parameters: &Value, args: &Value) -> Option<Value> {
+    let (Some(known), Some(given)) = (parameters["properties"].as_object(), args.as_object()) else { return None };
+    let fold = |name: &str| name.replace('_', "").to_lowercase();
+    let meant = |key: &str| {
+        let mut found = known.keys().filter(|p| !given.contains_key(*p) && (fold(p) == fold(key) || ALIASES.contains(&(key, p.as_str()))));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let moves: Vec<(&String, &String)> = given.keys().filter(|k| !known.contains_key(*k)).filter_map(|k| meant(k).map(|p| (k, p))).collect();
+    // Two names for one parameter have no single reading.
+    let moves: Vec<&(&String, &String)> = moves.iter().filter(|(_, to)| moves.iter().filter(|(_, other)| other == to).count() == 1).collect();
+    if moves.is_empty() {
+        return None;
+    }
+    let mut fixed = given.clone();
+    for (from, to) in moves {
+        if let Some(value) = fixed.remove(*from) {
+            fixed.insert((*to).clone(), value);
+        }
+    }
+    Some(Value::Object(fixed))
 }
 
 fn schema_bash(_: &[String]) -> Value {
@@ -345,6 +375,37 @@ fn schema_send_message(_: &[String]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parameter_name_with_one_reading_is_put_right() {
+        let fixed = |tool: Builtin, args: Value| fix_names(&tool.schema(&[])["parameters"], &args);
+        for (tool, args, want) in [
+            (Builtin::Read, json!({"path": "a.txt"}), json!({"file_path": "a.txt"})),
+            (Builtin::Read, json!({"path": "a.txt", "offset": 3}), json!({"file_path": "a.txt", "offset": 3})),
+            (Builtin::Read, json!({"filePath": "a.txt"}), json!({"file_path": "a.txt"})),
+            (Builtin::Write, json!({"path": "a.txt", "content": "x"}), json!({"file_path": "a.txt", "content": "x"})),
+            (
+                Builtin::Edit,
+                json!({"filePath": "a", "oldString": "x", "newString": "y", "replaceAll": true}),
+                json!({"file_path": "a", "old_string": "x", "new_string": "y", "replace_all": true}),
+            ),
+            (Builtin::ReadImage, json!({"path": "a.png"}), json!({"file_path": "a.png"})),
+            (Builtin::Bash, json!({"command": "ls", "timeout_ms": 5}), json!({"command": "ls", "timeoutMs": 5})),
+            (Builtin::JobOutput, json!({"jobId": "j", "timeoutMs": 5}), json!({"job_id": "j", "timeout_ms": 5})),
+        ] {
+            assert_eq!(fixed(tool, args.clone()), Some(want), "{} {args}", tool.spec().name);
+        }
+        for (tool, args, why) in [
+            (Builtin::Grep, json!({"pattern": "x", "path": "src"}), "a name that the schema knows"),
+            (Builtin::Read, json!({"file_path": "a.txt", "path": "b.txt"}), "the parameter is there already"),
+            (Builtin::Read, json!({"path": "a.txt", "filePath": "b.txt"}), "two names for one parameter"),
+            (Builtin::Read, json!({"file": "a.txt"}), "a name of no parameter"),
+            (Builtin::Bash, json!({"cmd": "ls"}), "a name of no parameter"),
+            (Builtin::Read, json!("a.txt"), "arguments that are no object"),
+        ] {
+            assert_eq!(fixed(tool, args.clone()), None, "{why}: {args}");
+        }
+    }
 
     #[test]
     fn a_name_is_parsed_once_into_its_kind() {

@@ -231,6 +231,122 @@ async fn compaction_prunes_long_results_then_summarizes() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn hook(event: crate::config::HookEvent, script: &str, timeout_secs: u64) -> crate::config::HookSpec {
+    crate::config::HookSpec { event, command: vec!["sh".into(), "-c".into(), script.into()], tools: vec![], timeout_secs, helpers: true }
+}
+
+#[tokio::test]
+async fn the_compaction_hooks_add_instructions_for_the_summary_and_a_message_after_it() {
+    use crate::config::HookEvent::{AfterCompact, BeforeCompact};
+    let (mut agent, bodies, root) = scripted_agent_with(
+        |body, n| {
+            if compact::is_summary_request(body) {
+                return (json!({"content": "SUMMARY-1"}), "stop", 10);
+            }
+            match n {
+                0 => (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 9000),
+                _ => (json!({"content": "done"}), "stop", 100),
+            }
+        },
+        Some(10_000),
+        20_000,
+        |c| {
+            // The hooks that fail, hang or print rubbish add nothing, and the compaction goes on.
+            c.hooks = vec![
+                hook(BeforeCompact, "echo nope", 5),
+                hook(BeforeCompact, "cat > before.json; echo '{\"instructions\": \"Keep each file path.\"}'", 5),
+                hook(BeforeCompact, "sleep 30", 1),
+                hook(AfterCompact, "cat > after.json; echo '{\"message\": \"Your task: the task.\"}'", 5),
+                hook(AfterCompact, "exit 2", 5),
+                hook(AfterCompact, "echo '{\"continue\": \"x\"}'", 5),
+            ];
+        },
+    )
+    .await;
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let bodies = bodies.lock().unwrap();
+    let summary = bodies.iter().find(|b| compact::is_summary_request(b)).expect("a summary request");
+    let request = summary["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+    assert_eq!(request, format!("{}\n\nKeep each file path.", Text::CompactionRequest.default_text()));
+    let after = bodies.last().unwrap()["messages"].as_array().unwrap().clone();
+    assert!(after[1]["content"].as_str().unwrap().contains("<compacted-summary>\nSUMMARY-1\n</compacted-summary>"));
+    let users: Vec<&str> = after.iter().filter(|m| m["role"] == "user").filter_map(|m| m["content"].as_str()).collect();
+    assert_eq!(users.last(), Some(&"Your task: the task."), "the message comes after the summary and the facts: {users:?}");
+    let facts = users.iter().position(|u| u.contains(Text::SessionFactsLeadAgain.default_text().trim())).expect("the facts again");
+    assert!(facts < users.len() - 1);
+    let seen = |name: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(root.join(name)).unwrap()).unwrap();
+    let session = agent.session.id.clone();
+    assert_eq!(seen("before.json"), json!({"event": "before_compact", "session_id": session, "cwd": root}));
+    assert_eq!(seen("after.json"), json!({"event": "after_compact", "session_id": session, "cwd": root, "summary": "SUMMARY-1"}));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_call_that_a_hook_corrects_runs_and_is_recorded_as_it_ran() {
+    use crate::config::HookEvent::{AfterTool, BeforeTool};
+    let (mut agent, bodies, root) = scripted_agent_with(
+        |_, n| match n {
+            0 => (calls(&[("read", r#"{"file_path": "missing.txt"}"#), ("grep", r#"{"pattern": "alpha"}"#), ("glob", r#"{"pattern": "*.txt"}"#)]), "tool_calls", 10),
+            _ => (json!({"content": "done"}), "stop", 10),
+        },
+        None,
+        10,
+        |c| {
+            let only = |mut spec: crate::config::HookSpec, tool: &str| {
+                spec.tools = vec![tool.into()];
+                spec
+            };
+            c.hooks = vec![
+                only(hook(BeforeTool, "cat > /dev/null; echo '{\"decision\": \"allow\", \"arguments\": {\"file_path\": \"a.txt\"}}'", 5), "read"),
+                only(hook(BeforeTool, "cat > /dev/null; echo '{\"decision\": \"allow\", \"arguments\": {\"pattern\": 5}}'", 5), "grep"),
+                only(hook(BeforeTool, "cat > /dev/null; echo '{\"decision\": \"allow\", \"arguments\": {\"pattern\": \"*.txt\"}}'", 5), "glob"),
+                only(hook(AfterTool, "cat >> after.jsonl; echo >> after.jsonl", 5), "read"),
+            ];
+        },
+    )
+    .await;
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let results = tool_texts(&bodies.lock().unwrap()[1]);
+    assert!(results[0].contains("alpha"), "the read ran with the corrected path: {}", results[0]);
+    assert!(results[1].starts_with("Error: a hook changed this call into one that is not valid"), "{}", results[1]);
+    assert!(results[2].contains("a.txt"), "{}", results[2]);
+    let after: Value = serde_json::from_str(std::fs::read_to_string(root.join("after.jsonl")).unwrap().lines().next().unwrap()).unwrap();
+    assert_eq!(after["arguments"], json!({"file_path": "a.txt"}), "the hooks after the call see what ran");
+    let file = root.join("sessions").join(&agent.session.id).join("session.v4.jsonl.zstd");
+    let records: Vec<Value> = crate::session::read_text(&file).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let ran: Vec<Value> = records.iter().filter(|r| r["type"] == "tool/result").map(|r| r["data"]["arguments"].clone()).collect();
+    assert_eq!(ran, [json!({"file_path": "a.txt"}), Value::Null, Value::Null], "only a call that ran otherwise records its arguments");
+    let call = records.iter().find(|r| r["type"] == "tool/call").unwrap();
+    assert_eq!(call["data"]["arguments"], r#"{"file_path": "missing.txt"}"#, "the call stays as the model wrote it");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_wrong_argument_name_with_one_reading_runs_and_the_guard_sees_the_right_name() {
+    let (mut agent, bodies, root) = scripted_agent_with(
+        |_, n| match n {
+            0 => (calls(&[("read", r#"{"path": "a.txt"}"#), ("read", r#"{"path": "a.txt", "file_path": "a.txt"}"#)]), "tool_calls", 10),
+            _ => (json!({"content": "done"}), "stop", 10),
+        },
+        None,
+        10,
+        |c| c.hooks = vec![hook(crate::config::HookEvent::BeforeTool, "cat >> guard.jsonl; echo >> guard.jsonl", 5)],
+    )
+    .await;
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let results = tool_texts(&bodies.lock().unwrap()[1]);
+    assert!(results[0].contains("alpha"), "{}", results[0]);
+    assert!(results[1].starts_with("Error: invalid arguments") && results[1].contains("path"), "a second reading stays an error: {}", results[1]);
+    let guard: Vec<Value> = std::fs::read_to_string(root.join("guard.jsonl")).unwrap().lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(guard.len(), 1, "the refused call reaches no hook");
+    assert_eq!(guard[0]["arguments"], json!({"file_path": "a.txt"}));
+    let file = root.join("sessions").join(&agent.session.id).join("session.v4.jsonl.zstd");
+    let records: Vec<Value> = crate::session::read_text(&file).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let ran: Vec<Value> = records.iter().filter(|r| r["type"] == "tool/result").map(|r| r["data"]["arguments"].clone()).collect();
+    assert_eq!(ran, [json!({"file_path": "a.txt"}), Value::Null]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
     for (end_above, summarized) in [(5_000, true), (50_000, false)] {

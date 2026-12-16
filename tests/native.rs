@@ -150,6 +150,69 @@ tools:
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn the_hooks_of_a_run_hear_its_start_and_its_end_and_their_failures_only_warn() {
+    let root = std::env::temp_dir().join(format!("crewhand-native-run-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let root = root.canonicalize().unwrap();
+    script(&root.join("keep"), "#!/bin/sh\ncat > \"$1\"\n");
+    script(&root.join("rubbish"), "#!/bin/sh\ncat >/dev/null\necho 'not json'\n");
+    script(&root.join("fails"), "#!/bin/sh\ncat >/dev/null\nexit 3\n");
+    script(&root.join("hangs"), "#!/bin/sh\nsleep 30\n");
+    script(&root.join("asks"), "#!/bin/sh\ncat >/dev/null\necho '{\"continue\": \"no\"}'\n");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(model(listener, vec![json!({"text": "all done"})], Arc::new(Mutex::new(Vec::new()))));
+    let config = format!(
+        "endpoint: {{base_url: '{url}', idle_timeout_ms: 10000}}
+agent: {{model: m}}
+sandbox: {{runner: unsandboxed}}
+sessions: {{dir: '{root}/sessions'}}
+skills: {{project: [], global: []}}
+instructions: {{global: [], names: []}}
+hooks:
+  - {{event: run_start, command: ['{root}/rubbish']}}
+  - {{event: run_start, command: ['{root}/hangs'], timeout_secs: 1}}
+  - {{event: run_start, command: ['{root}/keep', '{root}/start.json']}}
+  - {{event: run_end, command: ['{root}/fails']}}
+  - {{event: run_end, command: ['{root}/asks']}}
+  - {{event: run_end, command: ['{root}/keep', '{root}/end.json']}}
+",
+        root = root.display()
+    );
+    std::fs::write(root.join("crewhand.yaml"), config).unwrap();
+    std::fs::write(root.join("task.md"), "Say done.\n").unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_crewhand"))
+            .args(["run", "-c"])
+            .arg(root.join("crewhand.yaml"))
+            .arg("--cwd")
+            .arg(root.join("work"))
+            .arg("--task")
+            .arg(root.join("task.md"))
+            .args(["--output", "json"])
+            .env("HOME", &root)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let outcome: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(outcome["report"], "all done", "a hook of the end cannot send a message");
+    let session = outcome["session_id"].as_str().unwrap();
+    let read = |name: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(root.join(name)).unwrap()).unwrap();
+    let work = root.join("work");
+    assert_eq!(read("start.json"), json!({"event": "run_start", "session_id": session, "cwd": work}));
+    assert_eq!(read("end.json"), json!({"event": "run_end", "session_id": session, "cwd": work, "status": "completed", "text": "all done"}));
+    for (hook, why) in [("rubbish", "not valid"), ("hangs", "did not end within 1 s"), ("fails", "status 3"), ("asks", "unknown field")] {
+        assert!(stderr.lines().any(|l| l.contains(&format!("{}/{hook}", root.display())) && l.contains(why)), "{hook}: {stderr}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_wrong_config_exits_with_the_usage_status() {
     let root = std::env::temp_dir().join(format!("crewhand-native-bad-{}", std::process::id()));

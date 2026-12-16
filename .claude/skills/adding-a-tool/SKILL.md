@@ -18,7 +18,7 @@ First ask whether it must be built in. A tool that a program can do, with no sta
 ## 2. The schema
 
 - The description is one or two short sentences. Each request carries every schema, and small models follow a short rule better than a long one. The test in `src/tools/mod.rs` holds the tools of a coder under a byte budget. Do not raise the budget to fit a long text. Make the text shorter.
-- Name the parameters as common coding agents name them (`file_path`, `pattern`, `command`), so that prompts written for other harnesses work.
+- Name the parameters as common coding agents name them (`file_path`, `pattern`, `command`), so that prompts written for other harnesses work. A call with a name in another style, such as `filePath`, or with a name of `ALIASES` in `kind.rs` gets the name of the schema when that has one reading (`fix_names`). Add an alias there, not a second parameter, so that the schema stays small.
 - Set `"additionalProperties": false` and list the required fields. `tools::check_args` checks each call against the schema before it runs, and a wrong argument gives a tool error that names it.
 
 ## 3. The code

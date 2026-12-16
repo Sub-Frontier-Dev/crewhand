@@ -29,7 +29,7 @@ A feature that only scratchcrew needs is still built as one of these, and scratc
 
 ## 3. A hook event
 
-The events are `before_tool`, `after_tool` and `after_answer`. A new event needs all of these:
+The events are the variants of `HookEvent` in `src/config.rs`. A new event needs all of these:
 
 - A variant of `HookEvent` in `src/config.rs`.
 - A method of the `Hook` trait in `src/hooks/mod.rs` with a default that does nothing, and a method of `Hooks` that asks each hook in order. Decide how the answers of several hooks combine, and write it in the doc comment: the first denial wins, notes add up, the first message is sent.
@@ -43,6 +43,8 @@ The events are `before_tool`, `after_tool` and `after_answer`. A new event needs
 - Put the text into a file `prompts/NAME.md`, with one final newline and `{placeholders}` in lower case. Add a variant to the table in `src/prompts.rs`, with the placeholders in its doc comment.
 - Fill it with `Prompts::fill` where it is used. The config can replace it by name, and `Prompts::check` holds a replacement to the same placeholders.
 - Write the text neutral: no name of an orchestrator, a tool of one service or a language. A text that scratchcrew needs in its own words goes into the config that scratchcrew writes, as a replacement under `prompts`, as its `rule-facts` does.
+- A model reads the whole system prompt, not one file. After a change, read a golden transcript from its system prompt on. Each line must apply to the agent that gets it, be possible with its tools, and agree with every other line.
+- Write one instruction in each sentence, with the condition before the command. Use a list in place of a sentence with three or more parts.
 - A new text that the workers of scratchcrew see changes the golden transcripts. Read `.claude/skills/golden-transcripts/SKILL.md`.
 
 ## 5. An extension in Rust

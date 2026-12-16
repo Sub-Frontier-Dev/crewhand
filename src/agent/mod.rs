@@ -17,7 +17,7 @@ use crate::llm::{self, Call, Reply, Totals};
 use crate::prompts::{Prompts, Text};
 use crate::repeat;
 use crate::session::{Held, Session, Source};
-use crate::tools::kind::{Access, Tool};
+use crate::tools::kind::{Access, Tool, fix_names};
 use crate::tools::{self, Skill, bash, mcp};
 
 mod dispatch;
@@ -111,6 +111,18 @@ pub struct Agent {
 
 fn malformed_text(call: &Call, error: &serde_json::Error) -> String {
     format!("MALFORMED_RESPONSE: Tool call \"{}\": {error}\n\nReceived arguments:\n{}", call.name, call.arguments)
+}
+
+/// Whether an offered tool may run with these arguments: no wider sandbox, and the schema of a
+/// tool that is not of an MCP server, which checks its arguments itself.
+fn check_call(tool: &Tool, schema: &Value, args: &Value) -> Result<(), String> {
+    if args.get("sandbox_permissions").is_some_and(|v| !v.is_null()) {
+        return Err("approval prompts are disabled in this session, so a wider sandbox is refused. Work within the folders of your task.".into());
+    }
+    match tool {
+        Tool::Mcp { .. } => Ok(()),
+        Tool::Builtin(_) | Tool::StartHelper(_) | Tool::Custom(_) => tools::check_args(&schema["parameters"], args),
+    }
 }
 
 pub struct Profile {
@@ -271,30 +283,39 @@ impl Agent {
         let policy = self.policy();
         let shared = self.shared.clone();
         let endpoint = shared.config.endpoint_for(&self.choice.model).with_session(&self.session.id);
-        let model = compact::Model { endpoint: &endpoint, client: &shared.client, choice: &self.choice, entry: &entry, policy, prompts: &shared.prompts, end_above };
-        let Some(measure) = compact::due(&self.history, self.sent_len, self.last_prompt, &model.spec(), force) else { return Ok(()) };
-        let (system, tools) = (self.system_prompt(), self.request_tools());
         let choice = self.choice.clone();
-        let model = compact::Model { choice: &choice, ..model };
-        let history = compact::History {
+        let model = compact::Model { endpoint: &endpoint, client: &shared.client, choice: &choice, entry: &entry, policy, prompts: &shared.prompts, end_above };
+        let spec = model.spec();
+        let Some(measure) = compact::due(&self.history, self.sent_len, self.last_prompt, &spec, force) else { return Ok(()) };
+        let Some(cut) = compact::prune_or_cut(&mut self.compact_history(), &spec, measure, force) else { return Ok(()) };
+        let coming = hooks::Compaction { cwd: &self.cwd, session_id: &self.session.id, summary: None };
+        let instructions = self.hooks.before_compact(&coming).await;
+        let (system, tools) = (self.system_prompt(), self.request_tools());
+        let outcome = compact::replace_with_summary(self.compact_history(), model, cut, system, tools, instructions).await.map_err(Stop::Failed)?;
+        self.publish_usage();
+        if let compact::Outcome::Summarized(summary) = outcome {
+            let facts = self.session_facts(true);
+            self.push_user(facts, Source::RuntimeContext);
+            if let Some(catalog) = self.skill_catalog(true) {
+                self.push_user(catalog, Source::SkillCatalog);
+            }
+            let made = hooks::Compaction { cwd: &self.cwd, session_id: &self.session.id, summary: Some(&summary) };
+            if let Some(message) = self.hooks.after_compact(&made).await {
+                self.push_user(message, Source::Notice);
+            }
+        }
+        Ok(())
+    }
+
+    fn compact_history(&mut self) -> compact::History<'_> {
+        compact::History {
             messages: &mut self.history,
             session: &mut self.session,
             last_prompt: &mut self.last_prompt,
             sent_len: &mut self.sent_len,
             turn: self.turn,
             usage: &mut self.usage,
-        };
-        let outcome = compact::run(history, model, measure, force, system, tools).await.map_err(Stop::Failed)?;
-        self.publish_usage();
-        if outcome == compact::Outcome::Summarized {
-            self.hooks.compacted();
-            let facts = self.session_facts(true);
-            self.push_user(facts, Source::RuntimeContext);
-            if let Some(catalog) = self.skill_catalog(true) {
-                self.push_user(catalog, Source::SkillCatalog);
-            }
         }
-        Ok(())
     }
 
     /// A history above `end_above_tokens` of the model is compacted after the answer of a turn,
@@ -467,7 +488,9 @@ impl Agent {
         let mut notes: Vec<Option<String>> = vec![None; count];
         // Each name is parsed once. A call that prepare refuses keeps None.
         let mut kinds: Vec<Option<Tool>> = vec![None; count];
-        let args: Vec<Value> = parsed.iter().map(|p| p.as_ref().map_or(json!({}), Value::clone)).collect();
+        let mut args: Vec<Value> = parsed.iter().map(|p| p.as_ref().map_or(json!({}), Value::clone)).collect();
+        // The calls whose argument names the harness put right, which run otherwise than written.
+        let mut fixed = vec![false; count];
         for (at, call) in calls.iter().enumerate() {
             self.session.tool_call(self.turn, self.step, &call.id, &call.name, &call.arguments);
             if let Err(e) = &parsed[at] {
@@ -478,9 +501,12 @@ impl Agent {
             }
             match self.prepare(&call.name, &args[at]) {
                 Err(refused) => results[at] = Some(Output::refused(refused)),
-                Ok((tool, note)) => {
+                Ok((tool, note, names)) => {
                     kinds[at] = Some(tool);
                     notes[at] = note;
+                    if let Some(names) = names {
+                        (args[at], fixed[at]) = (names, true);
+                    }
                 }
             }
         }
@@ -509,11 +535,12 @@ impl Agent {
             }
         }
         for (at, call) in calls.iter().enumerate() {
-            let output = results[at].take().unwrap_or_default();
+            let mut output = results[at].take().unwrap_or_default();
             let is_error = output.is_error;
+            let changed = output.changed.take().or_else(|| fixed[at].then(|| args[at].clone()));
             // The hooks see a refused call too, with ran false: they read the kind of its name.
-            let text = if parsed[at].is_ok() { self.after(&call.name, &args[at], output).await } else { output.text };
-            let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error);
+            let text = if parsed[at].is_ok() { self.after(&call.name, changed.as_ref().unwrap_or(&args[at]), output).await } else { output.text };
+            let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error, changed.as_ref());
             self.history.push(Held { seq, message: json!({"role": "tool", "tool_call_id": call.id, "content": text}) });
             // The note of the repeat guard comes as a message after the results of this step.
             if let Some(note) = notes[at].take() {
@@ -538,26 +565,30 @@ impl Agent {
         (seq, parts)
     }
 
-    fn prepare(&mut self, name: &str, args: &Value) -> Result<(Tool, Option<String>), String> {
+    /// The kind of an offered tool, the note of the repeat guard, and the arguments with their
+    /// names put right if any was wrong, or the refusal of the call.
+    fn prepare(&mut self, name: &str, args: &Value) -> Result<(Tool, Option<String>, Option<Value>), String> {
         // Denied and unknown calls count too: a model that repeats one of them loops as well.
         let note = match self.repeats.observe(name, args, &self.shared.prompts) {
             repeat::Verdict::Refuse(text) => return Err(text),
             repeat::Verdict::RunWithNote(note) => Some(note),
             repeat::Verdict::Run => None,
         };
-        let offered = Tool::parse(name).and_then(|tool| self.kinds.iter().position(|k| *k == tool).map(|at| (tool, &self.tools[at])));
+        let offered = Tool::parse(name).and_then(|tool| self.schema_of(&tool).map(|schema| (tool, schema)));
         let Some((tool, schema)) = offered else {
             return Err(format!("Error: there is no tool \"{name}\". The tools are listed in this request."));
         };
-        if args.get("sandbox_permissions").is_some_and(|v| !v.is_null()) {
-            return Err("Error: approval prompts are disabled in this session, so a wider sandbox is refused. Work within the folders of your task.".into());
-        }
-        if !matches!(tool, Tool::Mcp { .. })
-            && let Err(problem) = tools::check_args(&schema["parameters"], args)
-        {
-            return Err(format!("Error: {problem}"));
-        }
-        Ok((tool, note))
+        let names = match tool {
+            Tool::Builtin(_) => fix_names(&schema["parameters"], args),
+            Tool::Mcp { .. } | Tool::StartHelper(_) | Tool::Custom(_) => None,
+        };
+        check_call(&tool, schema, names.as_ref().unwrap_or(args)).map_err(|problem| format!("Error: {problem}"))?;
+        Ok((tool, note, names))
+    }
+
+    /// The schema of a tool that this agent offers.
+    fn schema_of(&self, tool: &Tool) -> Option<&Value> {
+        self.kinds.iter().position(|k| k == tool).map(|at| &self.tools[at])
     }
 
     async fn after(&mut self, name: &str, args: &Value, output: Output) -> String {
@@ -565,6 +596,16 @@ impl Agent {
         let tool = Tool::parse(name);
         let call = hooks::Call { name, tool: tool.as_ref(), args, cwd: &self.cwd, session_id: &self.session.id };
         self.hooks.after_tool(&call, output.text, output.is_error, output.ran, &facts).await
+    }
+
+    pub async fn run_start(&mut self) {
+        let run = hooks::Run { cwd: &self.cwd, session_id: &self.session.id };
+        self.hooks.run_start(&run).await;
+    }
+
+    pub async fn run_end(&mut self, ended: &hooks::Ended<'_>) {
+        let run = hooks::Run { cwd: &self.cwd, session_id: &self.session.id };
+        self.hooks.run_end(&run, ended).await;
     }
 
     async fn after_answer(&mut self, reply: &Reply) -> Option<String> {

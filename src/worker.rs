@@ -182,7 +182,16 @@ pub(crate) fn agent_for(shared: &Arc<Shared>, begin: Begin, sessions: &Path, cwd
     })
 }
 
+/// The turn between the hooks of the start and the end of the run. Their time limits are their own,
+/// outside that of the turn.
 async fn timed_turn(agent: &mut Agent, limit: Option<u64>, input: Option<String>) -> Outcome {
+    agent.run_start().await;
+    let outcome = turn_outcome(agent, limit, input).await;
+    agent.run_end(&crate::hooks::Ended { status: outcome.status, text: &outcome.report, error: outcome.error.as_deref() }).await;
+    outcome
+}
+
+async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<String>) -> Outcome {
     let result = match limit {
         Some(secs) => tokio::time::timeout(Duration::from_secs(secs), agent.run_turn(input)).await.ok(),
         None => Some(agent.run_turn(input).await),

@@ -37,11 +37,13 @@ pub(super) struct Output {
     pub is_error: bool,
     /// False for a call that the harness or a hook refused before the tool ran.
     pub ran: bool,
+    /// The arguments that the call ran with, if a hook changed them.
+    pub changed: Option<Value>,
 }
 
 impl Output {
     pub fn refused(text: String) -> Output {
-        Output { text, is_error: true, ran: false }
+        Output { text, is_error: true, ran: false, changed: None }
     }
 }
 
@@ -54,26 +56,31 @@ impl Agent {
             Err(e) => (format!("Error: {e:#}"), true),
         };
         let text = if tool.long_output() == LongOutput::Digest { kept(&self.shared.output, text).await } else { text };
-        Output { text: self.shared.tmp.show(&text), is_error, ran: true }
+        Output { text: self.shared.tmp.show(&text), is_error, ran: true, changed: None }
     }
 
-    async fn denied(&self, tool: &Tool, args: &Value) -> Option<Output> {
+    /// The arguments that the `before_tool` hooks changed the call to, or their refusal.
+    async fn guard(&self, tool: &Tool, args: &Value) -> Result<Option<Value>, Output> {
         let name = tool.name();
         let call = Call { name: &name, tool: Some(tool), args, cwd: &self.cwd, session_id: &self.session.id };
-        let reason = self.hooks.before_tool(&call).await?;
-        Some(Output::refused(self.shared.tmp.show(&format!("Error: {reason}"))))
+        let check = |args: &Value| match self.schema_of(tool) {
+            Some(schema) => super::check_call(tool, schema, args),
+            None => Err(format!("there is no tool \"{name}\"")),
+        };
+        self.hooks.before_tool(&call, check).await.map_err(|reason| Output::refused(self.shared.tmp.show(&format!("Error: {reason}"))))
     }
 
     pub(super) async fn run_reading(&self, tool: &Tool, args: &Value) -> Output {
         // One /tmp for the file tools and the commands, before the fence judges the path.
-        let args = match self.shared.tmp.map_args(tool, args) {
+        let mapped = match self.shared.tmp.map_args(tool, args) {
             Ok(mapped) => mapped,
             Err(e) => return Output::refused(format!("Error: {e}")),
         };
-        let args = &args;
-        if let Some(denied) = self.denied(tool, args).await {
-            return denied;
-        }
+        let changed = match self.guard(tool, &mapped).await {
+            Ok(changed) => changed,
+            Err(refused) => return refused,
+        };
+        let args = changed.as_ref().unwrap_or(&mapped);
         let (cwd, view) = (self.cwd.clone(), self.shared.view.clone());
         let server = |args: &Value| -> anyhow::Result<Arc<mcp::Client>> {
             let wanted = args["server"].as_str().unwrap_or("");
@@ -116,24 +123,26 @@ impl Agent {
             },
             other => Err(anyhow!("there is no tool \"{}\"", other.name())),
         };
-        self.outcome(tool, result).await
+        Output { changed, ..self.outcome(tool, result).await }
     }
 
     pub(super) async fn run_changing(&mut self, tool: &Tool, args: &Value) -> Output {
-        let args = match self.shared.tmp.map_args(tool, args) {
+        let mapped = match self.shared.tmp.map_args(tool, args) {
             Ok(mapped) => mapped,
             Err(e) => return Output::refused(format!("Error: {e}")),
         };
-        if let Some(denied) = self.denied(tool, &args).await {
-            return denied;
-        }
+        let changed = match self.guard(tool, &mapped).await {
+            Ok(changed) => changed,
+            Err(refused) => return refused,
+        };
+        let args = changed.clone().unwrap_or(mapped);
         if tool.is(Builtin::Bash)
             && let Err(e) = self.sandbox()
         {
             return Output::refused(format!("Error: {e:#}"));
         }
         let result = self.execute(tool, &args).await;
-        self.outcome(tool, result).await
+        Output { changed, ..self.outcome(tool, result).await }
     }
 
     fn sandbox(&self) -> anyhow::Result<bash::Sandbox> {

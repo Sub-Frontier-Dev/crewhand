@@ -155,8 +155,14 @@ impl Session {
         self.record("tool/call", json!({"turn": turn, "step": step, "callId": id, "name": name, "arguments": arguments}));
     }
 
-    pub fn tool_result(&mut self, turn: u64, step: u64, call_id: &str, text: &str, is_error: bool) -> u64 {
-        self.record("tool/result", json!({"turn": turn, "step": step, "message": {"role": "tool", "toolCallId": call_id, "isError": is_error, "content": text_part(text)}}))
+    /// The result of a call. `changed` are the arguments that it ran with, if they are not those
+    /// of the call.
+    pub fn tool_result(&mut self, turn: u64, step: u64, call_id: &str, text: &str, is_error: bool, changed: Option<&Value>) -> u64 {
+        let mut data = json!({"turn": turn, "step": step, "message": {"role": "tool", "toolCallId": call_id, "isError": is_error, "content": text_part(text)}});
+        if let Some(arguments) = changed {
+            data["arguments"] = arguments.clone();
+        }
+        self.record("tool/result", data)
     }
 
     pub fn tool_result_pruned(&mut self, old: u64, call_id: &Value, text: &str) {
@@ -347,7 +353,7 @@ mod tests {
         let parts = json!([{"type": "reasoning", "text": "plan"}, {"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
         s.assistant(1, 1, &parts, &reply);
         s.tool_call(1, 1, "c1", "read", "{\"file_path\": \"a");
-        let long = s.tool_result(1, 1, "c1", "long", false);
+        let long = s.tool_result(1, 1, "c1", "long", false, None);
         s.tool_result_pruned(long, &json!("c1"), "short");
         s.step_end(1, 1);
         s.todo_write(&json!([]));
