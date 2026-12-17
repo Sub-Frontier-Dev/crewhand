@@ -232,8 +232,10 @@ pub fn assistant_message(content: &Value, reasoning_field: &str) -> Value {
         .map(|p| json!({"id": p["id"], "type": "function", "function": {"name": p["name"], "arguments": p["arguments"]}}))
         .collect();
     let reasoning: String = parts.iter().filter(|p| p["type"] == "reasoning").filter_map(|p| p["text"].as_str()).collect();
-    // An empty text is null, as most chat templates expect it next to tool calls.
-    let content = if text.is_empty() { Value::Null } else { Value::String(text) };
+    // Next to tool calls, an empty text is null, as most chat templates expect it. Without a call it
+    // stays a text: strict servers refuse a message that has neither, such as an answer of thoughts
+    // alone, and then each later request of the session fails.
+    let content = if text.is_empty() && !calls.is_empty() { Value::Null } else { Value::String(text) };
     let mut message = json!({"role": "assistant", "content": content});
     if !reasoning.is_empty() {
         message[if reasoning_field.is_empty() { "reasoning_content" } else { reasoning_field }] = Value::String(reasoning);
@@ -320,6 +322,15 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_without_a_call_has_a_text_even_if_it_is_empty() {
+        let thought = json!({"type": "reasoning", "text": "PLAN-1"});
+        let call = json!({"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"});
+        assert_eq!(assistant_message(&json!([thought]), "reasoning"), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
+        assert_eq!(assistant_message(&json!([]), ""), json!({"role": "assistant", "content": ""}));
+        assert_eq!(assistant_message(&json!([thought, call]), "")["content"], Value::Null);
+    }
 
     #[test]
     fn records_are_zstd_frames_that_zstd_reads_as_one_text() {
