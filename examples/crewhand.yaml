@@ -58,6 +58,7 @@ notes:
 tool_output:
   inline_bytes: 8192            # longer output is kept in a file of /tmp, and the model gets a digest
   read_bytes: 8192              # a read without limit gives this much of a long file, and says how to read on
+  # own_limit: [mcp__docs__search]   # tools that limit their answers themselves: never a digest below 64000 bytes
 
 # MCP servers, over HTTP or over stdio:
 # mcp:

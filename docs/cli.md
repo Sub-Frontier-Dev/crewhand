@@ -24,16 +24,17 @@ With `--output json` the result looks like this:
  "usage": {"requests": 12, "input_tokens": 80000, "cached_tokens": 60000, "output_tokens": 3000}}
 ```
 
-`status` is `completed`, `malformed`, `failed`, `timed_out` or `stopped`. A worker that cannot start its turn, for example with an unknown `--resume` id, gives `failed` and `session_id: null`. Only a wrong command line or config (exit status 2) gives no JSON. After any status but `completed`, the session stays, and `--resume` can continue it with a message such as "Go on.". `usage` counts the requests of the main agent in this turn.
+`status` is `completed`, `malformed`, `failed`, `no_service`, `timed_out` or `stopped`. A worker that cannot start its turn, for example with an unknown `--resume` id, gives `failed` and `session_id: null`. Only a wrong command line or config (exit status 2) gives no JSON. After any status but `completed`, the session stays, and `--resume` can continue it with a message such as "Go on.". `usage` counts the requests of the main agent in this turn.
 
 ## Exit status
 
 | Status | Meaning |
 |---|---|
 | 0 | The turn completed. |
-| 1 | The model server or the harness failed, or the worker could not start. |
+| 1 | The model server refused the request or the harness failed, or the worker could not start. |
 | 2 | The command line or the config is wrong. |
 | 3 | The model wrote tool calls that are not JSON too many times in a row. |
+| 4 | The model server gave no answer in all tries of `retry`: no connection, a broken stream, 429 or 5xx. The session stays, and a resume can go on when the server serves again. With `--output json`, the status is `no_service`. |
 | 124 | The turn reached `limits.turn_timeout_secs`. The session stays. |
 | 130, 143 | Stopped by SIGINT or SIGTERM. The session stays. With `--output json`, the status is `stopped`. |
 

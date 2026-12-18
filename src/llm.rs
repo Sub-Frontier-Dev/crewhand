@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -196,6 +196,20 @@ impl Collector {
     }
 }
 
+/// The model server gave no answer in all tries: no connection, a stream that broke, 429 or 5xx.
+/// The request itself was not refused, so the same turn can work later. `worker` gives this kind
+/// its own status.
+#[derive(Debug)]
+pub struct NoService(String);
+
+impl std::fmt::Display for NoService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoService {}
+
 enum Failure {
     /// Worth another try: no connection, a stopped stream, 429 or 5xx.
     Passing(anyhow::Error),
@@ -284,7 +298,7 @@ pub async fn complete(client: &reqwest::Client, endpoint: &Endpoint, body: &Valu
             Err(Failure::Passing(e)) => {
                 tries += 1;
                 if tries > retry.max {
-                    bail!("{e} (after {} tries)", tries);
+                    return Err(anyhow::Error::new(NoService(format!("{e} (after {tries} tries)"))));
                 }
                 eprintln!("crewhand: {e}. Try {} of {} in {} s.", tries + 1, retry.max + 1, delay / 1000);
                 tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -345,6 +359,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_that_never_serves_in_all_tries_gives_the_kind_no_service() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let busy = || http("503 Busy", "text/plain", "later");
+        let (endpoint, count) = server(vec![busy(), busy(), busy()]).await;
+        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        assert!(error.downcast_ref::<NoService>().is_some() && error.to_string().ends_with("(after 3 tries)"), "{error}");
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let (endpoint, _) = server(vec![http("429 Slow", "text/plain", "later"), busy(), "".into()]).await;
+        assert!(complete(&client, &endpoint, &json!({})).await.unwrap_err().downcast_ref::<NoService>().is_some(), "429, 503 and a closed connection");
+        // No server at all: the listener is gone when the request comes.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gone = Endpoint {
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            retry: crate::config::Retry { max: 1, first_delay_ms: 10, max_delay_ms: 10 },
+            ..Endpoint::default()
+        };
+        drop(listener);
+        let error = complete(&client, &gone, &json!({})).await.unwrap_err();
+        assert!(error.downcast_ref::<NoService>().is_some() && error.to_string().contains("cannot reach the model server"), "{error}");
+    }
+
+    #[tokio::test]
     async fn passing_errors_are_tried_again_and_others_are_not() {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let ok = http("200 OK", "application/json", r#"{"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}"#);
@@ -356,6 +392,8 @@ mod tests {
         let (endpoint, count) = server(vec![http("400 Bad", "text/plain", "bad request"), ok.clone()]).await;
         let error = complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string();
         assert!(error.contains("400") && error.contains("bad request"), "{error}");
+        let (endpoint, _) = server(vec![http("400 Bad", "text/plain", "bad request")]).await;
+        assert!(complete(&client, &endpoint, &json!({})).await.unwrap_err().downcast_ref::<NoService>().is_none(), "a refused request is no lost service");
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
         // More passing errors than tries.
         let busy = http("500 Down", "text/plain", "down");

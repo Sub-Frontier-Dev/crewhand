@@ -500,6 +500,9 @@ pub struct ToolOutput {
     /// Regular expressions, without case, of the lines that a digest shows from the middle.
     pub match_patterns: Vec<String>,
     pub line_chars: usize,
+    /// Tools that limit their answers themselves, by their full names, such as `mcp__docs__search`.
+    /// Their output reaches the model as it is up to `MOST_INLINE_BYTES`, also above `inline_bytes`.
+    pub own_limit: Vec<String>,
     /// The most bytes of one kept file. Output after them is not kept, and the digest says so.
     pub file_bytes: usize,
     /// A `read` without `limit` gives the lines of the first this many bytes, so that a long file is
@@ -512,6 +515,7 @@ impl Default for ToolOutput {
         let patterns = ["error", "fail", "fatal", "panic", "exception", "traceback", "assert"];
         ToolOutput {
             inline_bytes: MOST_INLINE_BYTES,
+            own_limit: Vec::new(),
             head_lines: 25,
             tail_lines: 25,
             match_lines: 20,

@@ -22,9 +22,10 @@ pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce(Value) -> anyh
 }
 
 /// A long output with its file kept, on a thread of the blocking pool, as the file can hold up to
-/// `file_bytes`. A short output stays as it is and touches no disk.
-async fn kept(store: &Arc<tools::output::Store>, text: String) -> String {
-    if !store.needs_file(text.len()) {
+/// `file_bytes`. A short output stays as it is and touches no disk, and so does an output of a tool
+/// that limits its answers itself.
+async fn kept(store: &Arc<tools::output::Store>, tool: &str, text: String) -> String {
+    if text.len() <= store.inline_bytes_of(tool) {
         return text;
     }
     let store = store.clone();
@@ -55,7 +56,7 @@ impl Agent {
             Ok(text) => (text, false),
             Err(e) => (format!("Error: {e:#}"), true),
         };
-        let text = if tool.long_output() == LongOutput::Digest { kept(&self.shared.output, text).await } else { text };
+        let text = if tool.long_output() == LongOutput::Digest { kept(&self.shared.output, &tool.name(), text).await } else { text };
         Output { text: self.shared.tmp.show(&text), is_error, ran: true, changed: None }
     }
 

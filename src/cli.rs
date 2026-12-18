@@ -13,12 +13,14 @@ use crate::worker::{self, Outcome, Progress, Setup, Start, Status};
 
 /// The turn completed.
 pub const COMPLETED: i32 = 0;
-/// The model server or the harness failed, or the worker could not start.
+/// The model server refused the request or the harness failed, or the worker could not start.
 pub const FAILED: i32 = 1;
 /// The command line or the config is wrong.
 pub const USAGE: i32 = 2;
 /// The model wrote tool calls that are not JSON too often in a row. A resume can go on.
 pub const MALFORMED: i32 = 3;
+/// The model server gave no answer in all tries. A resume can go on when it serves again.
+pub const NO_SERVICE: i32 = 4;
 /// The turn reached its time limit, as `timeout` gives it. A resume can go on.
 pub const TIMED_OUT: i32 = 124;
 
@@ -44,7 +46,7 @@ Options of crewhand run:
                            json: one JSON object with status, report, error, session_id, usage.
 
 Exit status: 0 completed, 1 failed, 2 wrong command line or config, 3 malformed tool calls,
-124 the time limit of the turn (limits.turn_timeout_secs), 130 and 143 a stop by SIGINT or
+4 no answer of the model server in all tries, 124 the time limit of the turn (limits.turn_timeout_secs), 130 and 143 a stop by SIGINT or
 SIGTERM. With --output json, a turn that ran, did not start or stopped prints one outcome.
 ";
 
@@ -178,6 +180,7 @@ async fn run(args: &RunArgs, mut config: Config, input: String, progress: Arc<Pr
         Status::Completed => COMPLETED,
         Status::Malformed => MALFORMED,
         Status::Failed => FAILED,
+        Status::NoService => NO_SERVICE,
         Status::TimedOut => TIMED_OUT,
         Status::Stopped => worker::TERMINATED,
     };

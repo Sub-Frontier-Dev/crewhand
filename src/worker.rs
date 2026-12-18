@@ -75,6 +75,8 @@ pub enum Status {
     /// The model wrote tool calls that are not JSON too often in a row. The session can go on.
     Malformed,
     Failed,
+    /// The model server gave no answer in all tries. The session can go on when the server serves again.
+    NoService,
     /// The turn reached `limits.turn_timeout_secs`. The session can go on.
     TimedOut,
     /// A signal stopped the worker. The session can go on.
@@ -205,7 +207,10 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
     match result {
         Ok(report) => Outcome { status: Status::Completed, report, error: None, session_id, usage },
         Err(Stop::Malformed(why)) => Outcome { status: Status::Malformed, report: String::new(), error: Some(why), session_id, usage },
-        Err(Stop::Failed(e)) => Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{e:#}")), session_id, usage },
+        Err(Stop::Failed(e)) => {
+            let status = if e.downcast_ref::<crate::llm::NoService>().is_some() { Status::NoService } else { Status::Failed };
+            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage }
+        }
     }
 }
 

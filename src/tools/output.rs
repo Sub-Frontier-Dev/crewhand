@@ -92,6 +92,11 @@ impl Store {
         self.settings.read_bytes
     }
 
+    /// The most bytes of an output of `tool` that reach the model as they are.
+    pub fn inline_bytes_of(&self, tool: &str) -> usize {
+        if self.settings.own_limit.iter().any(|name| name == tool) { crate::config::MOST_INLINE_BYTES } else { self.settings.inline_bytes }
+    }
+
     pub fn needs_file(&self, len: usize) -> bool {
         len > self.settings.inline_bytes
     }
@@ -295,6 +300,17 @@ mod tests {
         assert!(folders.iter().all(|f| !f.exists()), "a folder came back after the end");
         drop((stores, held));
         assert!(!crate::lock(&PRIVATE).iter().any(|f| folders.contains(f)), "a dropped store leaves the list");
+    }
+
+    #[test]
+    fn a_tool_with_its_own_limit_gets_the_most_inline_bytes() {
+        let settings = ToolOutput { inline_bytes: 2048, own_limit: vec!["mcp__docs__search".into()], ..ToolOutput::default() };
+        let s = Store::new(&settings, &TmpView::default(), Prompts::default());
+        assert_eq!(s.inline_bytes_of("mcp__docs__search"), crate::config::MOST_INLINE_BYTES);
+        for other in ["mcp__docs__search_all", "mcp__docs__fetch", "bash", ""] {
+            assert_eq!(s.inline_bytes_of(other), 2048, "{other}");
+        }
+        assert_eq!(Store::new(&ToolOutput::default(), &TmpView::default(), Prompts::default()).inline_bytes_of("mcp__docs__search"), crate::config::MOST_INLINE_BYTES);
     }
 
     #[test]

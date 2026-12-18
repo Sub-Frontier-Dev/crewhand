@@ -177,6 +177,7 @@ The files go to `crewhand-out/` in the `/tmp` of the worker. The commands and th
 | Field | Default | Meaning |
 |---|---|---|
 | `inline_bytes` | 64000 | Output up to this size reaches the model as it is. From 1024 to 64000. |
+| `own_limit` | none | Full names of tools that limit their answers themselves, such as `mcp__docs__search`. Their output reaches the model as it is up to 64000 bytes, also above `inline_bytes`. |
 | `head_lines`, `tail_lines` | 25, 25 | The first and the last lines in a digest. |
 | `match_lines` | 20 | The most lines from the middle in a digest. |
 | `match_patterns` | error, fail, fatal, panic, exception, traceback, assert | Regular expressions, without case, for the lines from the middle. |

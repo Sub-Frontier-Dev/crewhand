@@ -243,6 +243,40 @@ fn a_wrong_config_exits_with_the_usage_status() {
 }
 
 #[tokio::test]
+async fn a_model_server_that_is_gone_ends_the_turn_with_4_and_keeps_its_session() {
+    let root = std::env::temp_dir().join(format!("crewhand-native-gone-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    drop(listener);
+    let config = format!(
+        "endpoint: {{base_url: '{url}', retry: {{max: 1, first_delay_ms: 10, max_delay_ms: 10}}}}\nagent: {{model: m}}\nsessions: {{dir: '{root}/sessions'}}\n",
+        root = root.display()
+    );
+    std::fs::write(root.join("crewhand.yaml"), config).unwrap();
+    std::fs::write(root.join("task.md"), "Wait.\n").unwrap();
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewhand"))
+        .args(["run", "-c"])
+        .arg(root.join("crewhand.yaml"))
+        .arg("--cwd")
+        .arg(root.join("work"))
+        .arg("--task")
+        .arg(root.join("task.md"))
+        .args(["--output", "json"])
+        .env("HOME", &root)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
+    let outcome: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(outcome["status"], "no_service");
+    assert!(outcome["session_id"].as_str().is_some_and(|id| id.starts_with("session-")), "{outcome}");
+    assert!(outcome["error"].as_str().unwrap().contains("(after 2 tries)"), "{outcome}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn a_turn_past_its_time_limit_stops_with_124_and_keeps_its_session() {
     let root = std::env::temp_dir().join(format!("crewhand-native-limit-{}", std::process::id()));
     std::fs::create_dir_all(root.join("work")).unwrap();
