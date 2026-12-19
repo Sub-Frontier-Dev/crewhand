@@ -45,7 +45,7 @@ A helper is another agent in the same process, with its own session, persona, mo
 ## Tests
 
 - Unit tests sit at the end of each file.
-- `golden.rs` runs whole scenarios against a scripted model server and compares every request and session record with the files in `tests/golden`. These files must not change by accident. See [the golden transcripts guide](../.claude/skills/golden-transcripts/SKILL.md).
+- `golden.rs` runs whole scenarios against a scripted model server and compares every request and session record with the files in `tests/golden`. These files must not change by accident. See [the golden transcripts guide](../.agents/skills/golden-transcripts/SKILL.md).
 - `tests/native.rs` runs the binary with a config, hooks and a command tool.
 
 ## Known limits

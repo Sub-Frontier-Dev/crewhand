@@ -14,15 +14,15 @@ The goal of every change is a mechanism that prevents a class of failures. A pat
 
 ## Skills for this repository
 
-Read the skill before the work that it names. The skills are in `.claude/skills`. Claude Code loads them by name. Other agents read the file.
+Read the skill before the work that it names. The skills are in `.agents/skills`, in the open [Agent Skills](https://agentskills.io) format. An agent that knows the format loads them by name. `.claude/skills` is a link to the same folder. Other agents read the file.
 
 | Before you | Read |
 |---|---|
-| write or review Rust | `.claude/skills/rust/SKILL.md` |
-| fix a bug from a test, a review or a run | `.claude/skills/fixing-bugs/SKILL.md` |
-| add or change a built-in tool | `.claude/skills/adding-a-tool/SKILL.md` |
-| add a hook event, a config field or a text for the model | `.claude/skills/extending-the-harness/SKILL.md` |
-| see a golden transcript fail, or change one on purpose | `.claude/skills/golden-transcripts/SKILL.md` |
+| write or review Rust | `.agents/skills/rust/SKILL.md` |
+| fix a bug from a test, a review or a run | `.agents/skills/fixing-bugs/SKILL.md` |
+| add or change a built-in tool | `.agents/skills/adding-a-tool/SKILL.md` |
+| add a hook event, a config field or a text for the model | `.agents/skills/extending-the-harness/SKILL.md` |
+| see a golden transcript fail, or change one on purpose | `.agents/skills/golden-transcripts/SKILL.md` |
 
 ## Where code goes
 
@@ -48,9 +48,9 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 
 ### What scratchcrew relies on
 
-- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from the config that scratchcrew writes, and they stay byte for byte. A change in one is a change for scratchcrew. `.claude/skills/golden-transcripts/SKILL.md` says when that is allowed.
+- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from the config that scratchcrew writes, and they stay byte for byte. A change in one is a change for scratchcrew. `.agents/skills/golden-transcripts/SKILL.md` says when that is allowed.
 - scratchcrew writes the fields of `docs/config.md` and reads the session files of `docs/sessions.md`. Do not rename or drop a field or a record kind that it uses without a change in scratchcrew.
-- The end-to-end proof is the test scripts of scratchcrew, with crewhand as the harness of its workers. `.claude/skills/golden-transcripts/SKILL.md` gives the commands.
+- The end-to-end proof is the test scripts of scratchcrew, with crewhand as the harness of its workers. `.agents/skills/golden-transcripts/SKILL.md` gives the commands.
 
 ## Size limits
 
@@ -75,7 +75,7 @@ A limit is a trigger to rethink the design before you add code. It is not a targ
 
 ## Fixing bugs
 
-Read `.claude/skills/fixing-bugs/SKILL.md`. In short:
+Read `.agents/skills/fixing-bugs/SKILL.md`. In short:
 
 1. Reproduce the failure with a test or a command before you change code.
 2. Find the root cause: the code or the design that allowed the failure.

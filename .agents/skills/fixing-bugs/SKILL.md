@@ -50,7 +50,7 @@ A fix removes code before it adds code. If your fix only adds lines, check step 
 
 Write the test before the fix, and see it fail on its assertion. If the logic of the bug sits in a function that also reads files, starts processes or awaits, move the decision into a pure function first. One table of cases holds the observed case and the other members from step 3. Put it next to the code that owns the rule. Then run the fix, the new test and the tests around it.
 
-If the fix changes what a model sees or what a session records, a golden transcript changes. `.claude/skills/golden-transcripts/SKILL.md` says how to check and update it.
+If the fix changes what a model sees or what a session records, a golden transcript changes. `.agents/skills/golden-transcripts/SKILL.md` says how to check and update it.
 
 ## 6. Check the neighbors
 

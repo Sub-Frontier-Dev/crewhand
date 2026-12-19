@@ -45,7 +45,7 @@ The events are the variants of `HookEvent` in `src/config.rs`. A new event needs
 - Write the text neutral: no name of an orchestrator, a tool of one service or a language. A text that scratchcrew needs in its own words goes into the config that scratchcrew writes, as a replacement under `prompts`, as its `rule-facts` does.
 - A model reads the whole system prompt, not one file. After a change, read a golden transcript from its system prompt on. Each line must apply to the agent that gets it, be possible with its tools, and agree with every other line.
 - Write one instruction in each sentence, with the condition before the command. Use a list in place of a sentence with three or more parts.
-- A new text that the workers of scratchcrew see changes the golden transcripts. Read `.claude/skills/golden-transcripts/SKILL.md`.
+- A new text that the workers of scratchcrew see changes the golden transcripts. Read `.agents/skills/golden-transcripts/SKILL.md`.
 
 ## 5. An extension in Rust
 

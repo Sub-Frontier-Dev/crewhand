@@ -4,4 +4,4 @@ AGENTS.local.md
 CLAUDE.local.md
 # Local state of agent sessions. The project skills are shared.
 .claude/*
-!.claude/skills/
+!.claude/skills

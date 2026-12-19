@@ -38,7 +38,7 @@ If the model needs a rule to use the tool well, add a text to `prompts/` and to 
 - A unit test of the tool code, next to it.
 - `a_name_is_parsed_once_into_its_kind` in `kind.rs` lists the tools that only read. Update it on purpose.
 - The schema budget test in `tools/mod.rs`.
-- A new tool changes the tool list of each request, so every golden transcript changes. That is a change for scratchcrew. Read `.claude/skills/golden-transcripts/SKILL.md` before you update them, and name the change in the commit.
+- A new tool changes the tool list of each request, so every golden transcript changes. That is a change for scratchcrew. Read `.agents/skills/golden-transcripts/SKILL.md` before you update them, and name the change in the commit.
 - If scratchcrew must not get the tool, it needs a config switch that is off by default. Then the goldens stay as they are.
 
 ## 6. Docs
