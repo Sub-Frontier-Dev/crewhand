@@ -45,4 +45,4 @@ Name no AI tool as an author or co-author. A commit or a pull request has no `Co
 
 ## License
 
-By contributing, you agree that your work is under the license of the project, the GNU Affero General Public License, version 3.
+By contributing, you agree that your work is under the license of the project, the GNU Affero General Public License, version 3 only.
