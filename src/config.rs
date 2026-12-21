@@ -530,6 +530,12 @@ pub struct ToolOutput {
     /// A `read` without `limit` gives the lines of the first this many bytes, so that a long file is
     /// read in parts. `whole` reads it all. 0 reads up to the line limit of the tool.
     pub read_bytes: usize,
+    /// The most bytes of the answer of one `read` call, for a call that names several files. 0 keeps
+    /// the limit of the tool.
+    pub read_call_bytes: usize,
+    /// A `read` that would give the same text as an earlier answer that the conversation still holds
+    /// gets a note in its place. The same call once more gives the text.
+    pub note_repeated_reads: bool,
 }
 
 impl Default for ToolOutput {
@@ -545,6 +551,8 @@ impl Default for ToolOutput {
             line_chars: 240,
             file_bytes: 32 << 20,
             read_bytes: 0,
+            read_call_bytes: 0,
+            note_repeated_reads: true,
         }
     }
 }

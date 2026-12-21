@@ -379,6 +379,12 @@ async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
     }
 }
 
+/// The scripted model fills its context with reads of one file, so each read must give the text.
+fn efforts_and_each_read_whole(config: &mut Config) {
+    efforts(config);
+    config.tool_output.note_repeated_reads = false;
+}
+
 fn efforts(config: &mut Config) {
     let table = [("low", "low"), ("high", "think-hard")].map(|(k, v)| (k.to_string(), Some(v.to_string())));
     config.models[0].efforts = Some(table.into_iter().collect());
@@ -408,7 +414,7 @@ async fn the_summary_request_repeats_the_request_of_the_agent() {
         _ => (json!({"content": "done"}), "stop", 30_000),
     };
     for (decide, window, end_above) in [(within, 10_000, None), (at_end, 200_000, Some(5_000))] {
-        let (mut agent, bodies, root) = scripted_agent_with(decide, Some(window), 20_000, efforts).await;
+        let (mut agent, bodies, root) = scripted_agent_with(decide, Some(window), 20_000, efforts_and_each_read_whole).await;
         agent.choice.effort = Some("high".into());
         let entry = &mut Arc::get_mut(&mut agent.shared).unwrap().config.models[0];
         entry.compaction.as_mut().unwrap().end_above_tokens = end_above;

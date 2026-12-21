@@ -185,6 +185,8 @@ The files go to `crewhand-out/` in the `/tmp` of the worker. The commands and th
 | `match_patterns` | error, fail, fatal, panic, exception, traceback, assert | Regular expressions, without case, for the lines from the middle. |
 | `line_chars` | 240 | The most characters of one line in a digest. |
 | `file_bytes` | 33554432 | The most bytes of one kept file. |
+| `read_call_bytes` | 0 | The most characters of the answer of one `read` call that names several files. The answer says which files to read in another call. 0 keeps the limit of the tool, 100000. |
+| `note_repeated_reads` | `true` | A `read` that would give the same text as an earlier answer that the conversation still holds gets a short note in its place. The same call once more gives the text. |
 | `read_bytes` | 0 | A `read` without `limit` gives the lines of the first this many bytes, and says how to read on. `whole: true` reads it all. 0 reads up to the 2000 lines of the tool. |
 
 ## hooks and tools

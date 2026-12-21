@@ -89,8 +89,8 @@ impl Agent {
         };
         let result = match tool {
             Tool::Builtin(Builtin::Read) => {
-                let budget = self.shared.output.read_bytes();
-                blocking(move |a| fs::read(&cwd, &view, &a, budget), args).await
+                let (budget, call_budget) = (self.shared.output.read_bytes(), self.shared.output.read_call_bytes());
+                blocking(move |a| fs::read(&cwd, &view, &a, budget, call_budget), args).await
             }
             Tool::Builtin(Builtin::Glob) => blocking(move |a| fs::glob(&cwd, &view, &a), args).await,
             Tool::Builtin(Builtin::Grep) => blocking(move |a| fs::grep(&cwd, &view, &a), args).await,
