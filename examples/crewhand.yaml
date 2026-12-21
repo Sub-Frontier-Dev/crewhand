@@ -13,6 +13,7 @@ endpoint:
   retry: {max: 3, first_delay_ms: 1000, max_delay_ms: 30000}   # tries after a failure that can pass
   # extra_body: {top_k: 20}     # fields that go into each request as they are
   # send_store: false          # for a server that refuses the field "store"
+  # wire: mistral              # the API of Mistral: no field "store", and reasoning as thinking parts
 
 # What crewhand should know about a model. The id is the model name that your server knows.
 models:

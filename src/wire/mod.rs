@@ -4,18 +4,49 @@
 //! and [`Reply`]. A family maps that form to the JSON of its server and back. `llm.rs` sends the
 //! body and gives each chunk of the answer to a [`Collector`].
 //!
+//! The setting `wire` of an endpoint chooses the family. Each answer marks the form of its
+//! reasoning too, so the default format sends it back in that form without a setting.
+//!
 //! - `openai.rs`: the chat completions API, the default. Its request body, its messages and its chunks.
-//! - `mistral.rs`: the content parts of Mistral, with the reasoning in parts of type `thinking`.
+//! - `mistral.rs`: Mistral. Its content parts, with the reasoning in parts of type `thinking`, and
+//!   its request body.
 
 mod mistral;
 mod openai;
 
+use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::{Choice, Endpoint, Model};
 
 pub use openai::Chunk;
+
+/// The family of a model server: the form of its request body and of its answers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Wire {
+    /// The chat completions API of OpenAI, which most servers speak.
+    #[default]
+    #[serde(rename = "openai")]
+    OpenAi,
+    /// The API of Mistral: no field `store`, and reasoning only as thinking parts.
+    Mistral,
+}
+
+impl Wire {
+    /// Refuses a form for the reasoning of earlier answers that this family does not take.
+    pub fn check(self, reasoning_field: Option<ReasoningForm>) -> Result<()> {
+        match (self, reasoning_field) {
+            (Wire::OpenAi, _) | (Wire::Mistral, None | Some(ReasoningForm::Thinking)) => Ok(()),
+            (Wire::Mistral, Some(ReasoningForm::ReasoningContent | ReasoningForm::Reasoning | ReasoningForm::ReasoningText)) => {
+                bail!(
+                    "the wire format mistral takes reasoning only as thinking parts, and it refuses a request with a reasoning field. Remove reasoning_field, or set it to thinking"
+                )
+            }
+        }
+    }
+}
 
 /// One message of a conversation.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,8 +182,12 @@ pub struct Request<'a> {
 }
 
 impl Request<'_> {
+    /// The body in the wire format of the endpoint.
     pub fn body(&self) -> Value {
-        openai::body(self)
+        match self.endpoint.wire {
+            Wire::OpenAi => openai::body(self),
+            Wire::Mistral => mistral::body(self),
+        }
     }
 }
 

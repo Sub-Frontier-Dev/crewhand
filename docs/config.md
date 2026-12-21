@@ -48,9 +48,21 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. |
 | `thinking_budget.field`, `thinking_budget.by_effort` | none | A request field that gets a token budget for each thinking level. |
 | `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
-| `send_store` | `true` | Each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. |
+| `send_store` | `true` | Each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. The wire format `mistral` never sends the field. |
 | `session_header` | none | A header that carries the session id, for servers that route by session. Each agent sends its own. |
+| `wire` | `openai` | The wire format of the server: the form of each request body and answer. See below. |
 | `name` | `default` | The name of the server in the session records. |
+
+### Wire formats
+
+The wire format is a setting of the endpoint, because the server software decides the form of a request, not the model. The same model can run on two servers with two forms.
+
+| Value | For | What changes |
+|---|---|---|
+| `openai` | Most servers: vLLM, llama.cpp, SGLang, Ollama, LM Studio, OpenRouter and most cloud providers. | Nothing. The reasoning of an earlier answer goes back in the form that the server used for it, unless the model sets `reasoning_field`. |
+| `mistral` | The API of Mistral. | No request says `store`. The reasoning of each earlier answer goes back as a part of type `thinking` in the content of its message, whatever form it was recorded in. The server refuses a reasoning field such as `reasoning_content`, so a model of this endpoint can only set `reasoning_field` to `thinking`. |
+
+Both formats read the same answers. An answer that sends its reasoning in parts of type `thinking` marks that form, and with `openai` that reasoning goes back as parts too. So a Mistral server mostly works with `openai` and `send_store: false`. `mistral` also covers a history whose reasoning came in another form, such as a session that started on another server.
 
 ## endpoints
 
@@ -71,7 +83,7 @@ What crewhand knows about each model. A model that is not listed gets a window o
 | `compaction.summary_max_tokens` | 8192 | The most tokens of a summary. |
 | `compaction.end_above_tokens` | none | At the end of a turn, a longer history is compacted at once, while the server still has its prompt cache. Set it for a turn that a long pause follows. |
 | `reasoning_history` | `keep` | `keep` sends the reasoning of earlier answers back. `drop` leaves it out. The session records it either way. |
-| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. Or `thinking`, for a server that sends and takes the reasoning as parts of type `thinking` in the content of a message. |
+| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. Or `thinking`, for a server that sends and takes the reasoning as parts of type `thinking` in the content of a message. An endpoint with the wire format `mistral` takes only `thinking`. |
 | `endpoint` | the main endpoint | The `name` of one of `endpoints`. |
 
 Compaction starts at the smaller of 80% of the window, and the window minus the answer and the headroom. First it cuts long tool results. If that is not enough, a summary replaces the older messages.

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub use crate::wire::ReasoningForm;
+pub use crate::wire::{ReasoningForm, Wire};
 
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 131_072;
 /// More requests at once than a worker with the default number of helpers sends, so that none waits.
@@ -58,6 +58,9 @@ pub struct Endpoint {
     /// A header that gets the id of the session of each request, for servers that route by
     /// session, so that the requests of one agent find its prompt cache.
     pub session_header: Option<String>,
+    /// The family of the server, which decides the form of each request body and answer. It is a
+    /// setting of the endpoint, because the server software, not the model, decides the form.
+    pub wire: Wire,
 }
 
 impl Default for Endpoint {
@@ -74,6 +77,7 @@ impl Default for Endpoint {
             extra_body: Map::new(),
             send_store: true,
             session_header: None,
+            wire: Wire::default(),
         }
     }
 }
@@ -820,6 +824,10 @@ impl Config {
             if !self.endpoints.iter().any(|e| e.name == model.endpoint) {
                 bail!("model {} names the endpoint {}, which endpoints does not hold", model.id, model.endpoint);
             }
+        }
+        for model in &self.models {
+            let server = self.endpoint_for(&model.id);
+            server.wire.check(model.reasoning_field).with_context(|| format!("model {} of the endpoint {}", model.id, server.name))?;
         }
         Ok(())
     }
