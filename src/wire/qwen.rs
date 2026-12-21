@@ -6,8 +6,9 @@
 //!
 //! The server takes `store: false`. The reasoning of an earlier answer goes back in the form that
 //! the answer marked, and in `reasoning_content` when it marked none. `reasoning_effort` takes low,
-//! medium, high and xhigh. So the level xhigh sends high, and max sends xhigh, the top word. The form and
-//! the words rest on the configs that run these models, not on a refusal of the server.
+//! high and xhigh, as the card of the model says. So the level medium sends low, and max sends
+//! xhigh, the top word. The form rests on the configs that run these models, not on a refusal of
+//! the server.
 
 use super::ReasoningForm;
 use super::openai::{Family, History, Store};
@@ -15,7 +16,7 @@ use super::openai::{Family, History, Store};
 pub(super) const FAMILY: Family = Family {
     history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
     store: Store::Sent,
-    efforts: Some(&[("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "high"), ("max", "xhigh")]),
+    efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh")]),
 };
 
 #[cfg(test)]
@@ -65,7 +66,7 @@ mod tests {
     #[test]
     fn the_settings_win_over_the_qwen_defaults() {
         let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::Qwen, &Model::default(), level));
-        assert_eq!(words, [Some(json!("low")), Some(json!("medium")), Some(json!("high")), Some(json!("high")), Some(json!("xhigh")), None, None, None]);
+        assert_eq!(words, [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("xhigh")), Some(json!("xhigh")), None, None, None]);
         assert_eq!(effort(Wire::Qwen, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
         let named = Model { reasoning_field: Some(ReasoningForm::ReasoningContent), ..Model::default() };
         let sent = body(&endpoint(Wire::Qwen), &named, None, &conversation());
