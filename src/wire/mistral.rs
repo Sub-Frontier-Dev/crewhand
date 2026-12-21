@@ -1,11 +1,29 @@
-//! The content parts of Mistral. When the model reasons, the content of a message is a list of
-//! parts. A part of type `thinking` holds the reasoning as a list of text parts, and a part of type
-//! `text` holds words of the answer. A stream sends the thinking as lists of one thinking part, then
-//! one list with the last thinking part and the first text part, then plain strings.
+//! The API of Mistral. Its chunks and its messages have the shape of the chat completions API
+//! (`openai.rs`), with one difference: when the model reasons, the content of a message is a list
+//! of parts. A part of type `thinking` holds the reasoning as a list of text parts, and a part of
+//! type `text` holds words of the answer. A stream sends the thinking as lists of one thinking
+//! part, then one list with the last thinking part and the first text part, then plain strings.
+//!
+//! The server refuses a request with the field `store`, and a message with a reasoning field such
+//! as `reasoning_content`, with 422. A model that sees the thinking parts of its earlier answers
+//! reasons better, and an answer with only a thinking part beside its tool calls is taken.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::{Collector, Lenient, ReasoningForm};
+use super::openai::{self, Placement};
+use super::{Collector, Lenient, ReasoningForm, Request};
+use crate::config::ReasoningHistory;
+
+/// The body of a request: the reasoning of each earlier answer as thinking parts, whatever form
+/// its server used, and no field `store`.
+pub(super) fn body(request: &Request) -> Value {
+    let placement = match request.model.reasoning_history {
+        ReasoningHistory::Keep => Placement::In(ReasoningForm::Thinking),
+        ReasoningHistory::Drop => Placement::Nowhere,
+    };
+    openai::build(request, placement, false)
+}
 
 /// A part of the content of a message, as a server sends it.
 #[derive(Deserialize)]
@@ -62,7 +80,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::config::{Choice, Endpoint, Model, ReasoningHistory};
-    use crate::wire::{Answer, Call, Collector, Message, Reasoning, ReasoningForm, Reply, Request};
+    use crate::wire::{Answer, Call, Collector, Message, Reasoning, ReasoningForm, Reply, Request, Wire};
 
     fn read(chunks: &[Value]) -> Reply {
         let mut collector = Collector::default();
@@ -139,5 +157,93 @@ mod tests {
         assert_eq!(dropped[2], json!({"role": "assistant", "content": null, "tool_calls": calls}));
         let one_form = sent(&as_parts, &history);
         assert_eq!((&one_form[1], &one_form[2]["content"]), (&parts, &json!([thinking("why")])), "a set field puts all reasoning into one form");
+    }
+
+    fn mistral() -> Endpoint {
+        Endpoint { wire: Wire::Mistral, ..Endpoint::default() }
+    }
+
+    #[test]
+    fn a_conversation_goes_to_the_server_in_the_mistral_form() {
+        let read_a = Call { id: "c1".into(), name: "read".into(), arguments: r#"{"file_path": "a.txt"}"#.into() };
+        let history = [
+            Message::System("Be brief.".into()),
+            Message::user("Read a.txt."),
+            answer("", Some(("I read it.", ReasoningForm::Thinking)), vec![read_a]),
+            Message::Tool { call_id: "c1".into(), text: "1: hello".into() },
+            answer("It says hello.", Some(("Done.", ReasoningForm::ReasoningContent)), Vec::new()),
+            answer("Yes.", None, Vec::new()),
+        ];
+        let table = [("low", "low"), ("high", "high"), ("max", "max")].map(|(level, word)| (level.to_string(), Some(word.to_string())));
+        let model = Model { max_tokens: Some(100), efforts: Some(table.into_iter().collect()), ..Model::default() };
+        let tools = [json!({"type": "function", "function": {"name": "read"}})];
+        let choice = Choice { model: "magistral".into(), effort: Some("max".into()) };
+        let body = Request { endpoint: &mistral(), model: &model, choice: &choice, messages: &history, tools: &tools, max_tokens: None }.body();
+        let expected = json!({
+            "model": "magistral",
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "max_completion_tokens": 100,
+            "reasoning_effort": "max",
+            "tools": [{"type": "function", "function": {"name": "read"}}],
+            "messages": [
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Read a.txt."},
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": [{"type": "text", "text": "I read it."}]}],
+                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"file_path\": \"a.txt\"}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": "1: hello"},
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": [{"type": "text", "text": "Done."}]}, {"type": "text", "text": "It says hello."}]},
+                {"role": "assistant", "content": "Yes."},
+            ],
+        });
+        assert_eq!(body, expected, "no store, and each reasoning as thinking parts, whatever form its server used");
+
+        let reply = read(&[
+            delta(json!([thinking("I read")])),
+            delta(json!([{"type": "thinking", "thinking": [{"type": "text", "text": " it."}], "closed": true, "signature": "sig"}, {"type": "text", "text": "It says"}])),
+            delta(json!(" hello.")),
+            json!({"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}],
+                   "usage": {"prompt_tokens": 50, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 20}, "completion_tokens_details": {"reasoning_tokens": 4}}}),
+        ]);
+        let expected = answer("It says hello.", Some(("I read it.", ReasoningForm::Thinking)), Vec::new());
+        assert_eq!(Message::Assistant(Answer::of(&reply, &[])), expected, "the stream gives the generic answer back");
+        assert_eq!((reply.finish.as_str(), reply.usage.input, reply.usage.cached, reply.usage.output, reply.usage.reasoning), ("stop", 30, 20, 9, Some(4)));
+        let calls = read(&[
+            delta(json!([thinking("I read a.txt.")])),
+            json!({"choices": [{"index": 0, "delta": {"content": "", "tool_calls": [{"id": "c1", "index": 0, "function": {"name": "read", "arguments": "{}"}}]}, "finish_reason": "tool_calls"}]}),
+        ]);
+        assert_eq!((calls.reasoning.as_str(), calls.calls.len(), calls.text.as_str()), ("I read a.txt.", 1, ""));
+    }
+
+    #[test]
+    fn mistral_gets_no_store_and_no_reasoning_field() {
+        let history = [
+            answer("a", Some(("one", ReasoningForm::ReasoningContent)), Vec::new()),
+            answer("b", Some(("two", ReasoningForm::Reasoning)), Vec::new()),
+            answer("c", Some(("three", ReasoningForm::ReasoningText)), Vec::new()),
+        ];
+        let body = |endpoint: &Endpoint, model: &Model| Request { endpoint, model, choice: &Choice::default(), messages: &history, tools: &[], max_tokens: None }.body();
+        let kept = body(&Endpoint { send_store: true, ..mistral() }, &Model::default());
+        assert!(kept.get("store").is_none(), "the setting send_store does not reach this format");
+        for message in kept["messages"].as_array().unwrap() {
+            assert!(["reasoning_content", "reasoning", "reasoning_text"].iter().all(|field| message.get(field).is_none()), "{message}");
+            assert_eq!(message["content"][0]["type"], "thinking", "{message}");
+        }
+        let dropped = body(&mistral(), &Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() });
+        assert_eq!(dropped["messages"][2], json!({"role": "assistant", "content": "c"}), "drop leaves the reasoning out");
+        let named = body(&mistral(), &Model { reasoning_field: Some(ReasoningForm::Thinking), ..Model::default() });
+        assert_eq!(named["messages"], kept["messages"]);
+        let extra = Endpoint { extra_body: json!({"store": false}).as_object().unwrap().clone(), ..mistral() };
+        assert_eq!(body(&extra, &Model::default())["store"], false, "a field of extra_body goes as it is");
+    }
+
+    #[test]
+    fn mistral_refuses_a_reasoning_field_and_takes_thinking_parts() {
+        assert!(Wire::Mistral.check(None).is_ok() && Wire::Mistral.check(Some(ReasoningForm::Thinking)).is_ok());
+        for field in [ReasoningForm::ReasoningContent, ReasoningForm::Reasoning, ReasoningForm::ReasoningText] {
+            let error = Wire::Mistral.check(Some(field)).unwrap_err().to_string();
+            assert!(error.contains("reasoning_field") && error.contains("thinking"), "{error}");
+            assert!(Wire::OpenAi.check(Some(field)).is_ok());
+        }
     }
 }

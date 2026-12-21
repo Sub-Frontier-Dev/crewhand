@@ -315,3 +315,18 @@ fn the_field_of_the_reasoning_is_one_that_a_server_reads() {
     let error = format!("{:#}", parse(&format!("{base}models: [{{id: m, reasoning_field: thoughts}}]\n")).unwrap_err());
     assert!(error.contains("unknown variant `thoughts`") && error.contains("`reasoning_content`, `reasoning`, `reasoning_text`, `thinking`"), "{error}");
 }
+
+#[test]
+fn an_endpoint_names_its_wire_format() {
+    let c = parse("endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n").unwrap();
+    assert_eq!(c.endpoint.wire, Wire::OpenAi, "the default");
+    let yaml = "endpoint: {base_url: 'http://x/v1'}\nendpoints: [{name: le, base_url: 'http://y/v1', wire: mistral}]\nagent: {model: m}\n";
+    let c = parse(&format!("{yaml}models: [{{id: m, endpoint: le, reasoning_field: thinking}}]\n")).unwrap();
+    assert_eq!(c.endpoint_for("m").wire, Wire::Mistral);
+    let error = format!("{:#}", parse(&format!("{yaml}models: [{{id: m, endpoint: le, reasoning_field: reasoning_content}}]\n")).unwrap_err());
+    assert!(error.contains("model m of the endpoint le") && error.contains("thinking parts"), "{error}");
+    let c = parse("endpoint: {base_url: 'http://x/v1', wire: openai}\nagent: {model: m}\nmodels: [{id: m, reasoning_field: reasoning}]\n").unwrap();
+    assert_eq!(c.endpoint.wire, Wire::OpenAi);
+    let error = format!("{:#}", parse("endpoint: {base_url: 'http://x/v1', wire: anthropic}\nagent: {model: m}\n").unwrap_err());
+    assert!(error.contains("unknown variant `anthropic`"), "{error}");
+}
