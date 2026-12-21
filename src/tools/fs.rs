@@ -75,8 +75,9 @@ fn path_arg<'a>(args: &'a Value, tool: &str) -> Result<&'a str> {
 
 /// `read`: one file with `file_path`, or several with `paths`. The whole answer stays below
 /// READ_CHARS, and a cut says where to go on. Without `limit` or `whole`, each file gives the lines
-/// of its first `budget` bytes, if `budget` is not 0 (`tool_output.read_bytes`).
-pub fn read(cwd: &Path, view: &View, args: &Value, budget: usize) -> Result<String> {
+/// of its first `budget` bytes, if `budget` is not 0 (`tool_output.read_bytes`). A call for several
+/// files stays below `call_budget` characters, if that is not 0 (`tool_output.read_call_bytes`).
+pub fn read(cwd: &Path, view: &View, args: &Value, budget: usize, call_budget: usize) -> Result<String> {
     let mut paths: Vec<String> = args["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
     if let Some(one) = args["file_path"].as_str() {
         paths.insert(0, one.to_string());
@@ -88,6 +89,7 @@ pub fn read(cwd: &Path, view: &View, args: &Value, budget: usize) -> Result<Stri
     // offset and limit belong to file_path. The files of paths are read from their start.
     let has_one = args["file_path"].is_string();
     let budget = (budget > 0 && args["whole"].as_bool() != Some(true)).then_some(budget);
+    let most = if call_budget > 0 && !single { call_budget.min(READ_CHARS) } else { READ_CHARS };
     let mut out = String::new();
     for (n, path) in paths.iter().enumerate() {
         let part = match read_one(cwd, view, path, if n == 0 && has_one { args } else { &Value::Null }, budget) {
@@ -95,12 +97,12 @@ pub fn read(cwd: &Path, view: &View, args: &Value, budget: usize) -> Result<Stri
             Err(e) if single => return Err(e),
             Err(e) => format!("<path>{path}</path>\n<error>{e:#}</error>"),
         };
-        let room = READ_CHARS.saturating_sub(out.chars().count());
+        let room = most.saturating_sub(out.chars().count());
         if part.chars().count() > room {
             let kept: String = part.chars().take(room).collect();
             let cut_line = kept.lines().count();
             out.push_str(&kept);
-            out.push_str(&format!("\n[cut: the answer reached {READ_CHARS} characters near line {cut_line} of this file. Read the rest with offset and limit"));
+            out.push_str(&format!("\n[cut: the answer reached {most} characters near line {cut_line} of this file. Read the rest with offset and limit"));
             if n + 1 < paths.len() {
                 out.push_str(&format!(", and these files in another call: {}", paths[n + 1..].join(", ")));
             }
@@ -564,19 +566,38 @@ mod tests {
     }
 
     #[test]
+    fn a_read_of_several_files_stays_below_the_budget_of_a_call() {
+        let dir = folder();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.join(name), "0123456789\n".repeat(100)).unwrap();
+        }
+        let all = read(&dir, &View::default(), &json!({"paths": ["a.txt", "b.txt", "c.txt"]}), 0, 0).unwrap();
+        assert!(all.contains("c.txt</path>") && !all.contains("[cut:"), "without a budget the call gives all files");
+        let cut = read(&dir, &View::default(), &json!({"paths": ["a.txt", "b.txt", "c.txt"]}), 0, 2000).unwrap();
+        assert!(
+            cut.chars().count() < 2200 && cut.contains("[cut: the answer reached 2000 characters") && cut.ends_with("and these files in another call: c.txt]"),
+            "{}",
+            &cut[cut.len() - 200..]
+        );
+        let one = read(&dir, &View::default(), &json!({"file_path": "a.txt"}), 0, 500).unwrap();
+        assert!(!one.contains("[cut:"), "the budget of a call is for several files");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn read_shows_numbered_lines_and_where_to_go_on() {
         let dir = folder();
-        let out = read(&dir, &View::default(), &json!({"file_path": "notes.md", "offset": 2, "limit": 1}), 0).unwrap();
+        let out = read(&dir, &View::default(), &json!({"file_path": "notes.md", "offset": 2, "limit": 1}), 0, 0).unwrap();
         assert!(out.contains("<content>\n2: two\n(lines 2-2 of 3. Read on with offset=3)\n</content>"), "{out}");
-        let many = read(&dir, &View::default(), &json!({"paths": ["notes.md", "src/a.kt", "missing.txt"]}), 0).unwrap();
+        let many = read(&dir, &View::default(), &json!({"paths": ["notes.md", "src/a.kt", "missing.txt"]}), 0, 0).unwrap();
         assert!(many.contains("3: three\n(end of file, 3 lines)") && many.contains("2: fun a() = 1"), "{many}");
         assert!(many.contains("<error>cannot read") && many.contains("not found"), "a missing file among others");
-        assert!(read(&dir, &View::default(), &json!({"file_path": "missing.txt"}), 0).is_err());
+        assert!(read(&dir, &View::default(), &json!({"file_path": "missing.txt"}), 0, 0).is_err());
         let fifo = dir.join("fifo");
         assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-        let refused = read(&dir, &View::default(), &json!({"file_path": "fifo"}), 0).unwrap_err().to_string();
+        let refused = read(&dir, &View::default(), &json!({"file_path": "fifo"}), 0, 0).unwrap_err().to_string();
         assert!(refused.contains("not a regular file"), "a FIFO would block the read: {refused}");
-        assert!(read(&dir, &View::default(), &json!({"file_path": "/dev/zero"}), 0).unwrap_err().to_string().contains("not a regular file"));
+        assert!(read(&dir, &View::default(), &json!({"file_path": "/dev/zero"}), 0, 0).unwrap_err().to_string().contains("not a regular file"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -585,7 +606,7 @@ mod tests {
         let dir = folder();
         let long: String = (1..=500).map(|n| format!("line number {n}\n")).collect();
         std::fs::write(dir.join("long.txt"), &long).unwrap();
-        let read_with = |args: Value, budget| read(&dir, &View::default(), &args, budget).unwrap();
+        let read_with = |args: Value, budget| read(&dir, &View::default(), &args, budget, 0).unwrap();
         // The budget counts the numbered lines that the model gets, and a line is never split.
         let part = read_with(json!({"file_path": "long.txt"}), 200);
         let shown = part.lines().filter(|l| l.contains(": line number")).count();
@@ -665,7 +686,7 @@ mod tests {
         let places = |view| Places { work: &work, tmp: Some(&own), writable: true, view };
         // A link in the work folder to a hidden file: read refuses it, and a walk skips it.
         std::os::unix::fs::symlink(ssh.join("id"), work.join("link")).unwrap();
-        assert!(format!("{:#}", read(&work, &view, &json!({"file_path": "link"}), 0).unwrap_err()).contains("hides"));
+        assert!(format!("{:#}", read(&work, &view, &json!({"file_path": "link"}), 0, 0).unwrap_err()).contains("hides"));
         assert_eq!(grep(&work, &view, &json!({"pattern": "SECRET"})).unwrap(), "No matches found");
         assert_eq!(grep(&work, &view, &json!({"pattern": "SECRET", "path": root.to_str().unwrap()})).unwrap(), "No matches found");
         assert_eq!(glob(&work, &view, &json!({"pattern": "id", "path": root.to_str().unwrap()})).unwrap(), "No files found");
@@ -678,7 +699,7 @@ mod tests {
         assert!(write(&work, &places(&View::default()), &json!({"file_path": "out", "content": "x"})).is_err());
         assert!(!root.join("outside.txt").exists());
         // The shown folder stays open, and a chain of links resolves to its end.
-        assert!(read(&work, &view, &json!({"file_path": "a.txt"}), 0).unwrap().contains("plain"));
+        assert!(read(&work, &view, &json!({"file_path": "a.txt"}), 0, 0).unwrap().contains("plain"));
         std::os::unix::fs::symlink(work.join("link"), work.join("link2")).unwrap();
         assert_eq!(resolved(&work.join("link2")), Some(ssh.join("id")));
         assert!(grep(&work, &view, &json!({"pattern": "plain", "path": root.to_str().unwrap()})).unwrap().contains("a.txt"));
@@ -709,7 +730,7 @@ mod tests {
         assert!(write(&work, &places, &json!({"file_path": "dir/authorized_keys", "content": "key"})).is_err());
         assert!(!ssh.join("authorized_keys").exists());
         // A hidden folder in a shown one stays hidden.
-        assert!(read(&work, &view, &json!({"file_path": ".secrets/token"}), 0).is_err());
+        assert!(read(&work, &view, &json!({"file_path": ".secrets/token"}), 0, 0).is_err());
         assert!(!view.shows(&secrets.join("token")) && view.shows(&work.join("a.txt")));
         // A chain of more links than resolved follows counts as hidden, and is no place to write.
         let mut target = work.join("a.txt");

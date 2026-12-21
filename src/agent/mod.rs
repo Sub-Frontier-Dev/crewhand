@@ -17,7 +17,7 @@ use crate::llm::{self, Call, Reply, Totals};
 use crate::prompts::{Prompts, Text};
 use crate::repeat;
 use crate::session::{Held, Session, Source};
-use crate::tools::kind::{Access, Tool, fix_names};
+use crate::tools::kind::{Access, Builtin, Tool, fix_names};
 use crate::tools::{self, Skill, bash, mcp};
 
 mod dispatch;
@@ -540,6 +540,11 @@ impl Agent {
             let changed = output.changed.take().or_else(|| fixed[at].then(|| args[at].clone()));
             // The hooks see a refused call too, with ran false: they read the kind of its name.
             let text = if parsed[at].is_ok() { self.after(&call.name, changed.as_ref().unwrap_or(&args[at]), output).await } else { output.text };
+            let is_read = matches!(kinds[at], Some(Tool::Builtin(Builtin::Read)));
+            let text = match (is_read && !is_error && self.shared.output.note_repeated_reads()).then(|| compact::repeated_read(&self.history, &text)).flatten() {
+                Some(note) => note,
+                None => text,
+            };
             let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error, changed.as_ref());
             self.history.push(Held { seq, message: json!({"role": "tool", "tool_call_id": call.id, "content": text}) });
             // The note of the repeat guard comes as a message after the results of this step.

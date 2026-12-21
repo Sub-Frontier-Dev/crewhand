@@ -92,6 +92,14 @@ impl Store {
         self.settings.read_bytes
     }
 
+    pub fn read_call_bytes(&self) -> usize {
+        self.settings.read_call_bytes
+    }
+
+    pub fn note_repeated_reads(&self) -> bool {
+        self.settings.note_repeated_reads
+    }
+
     /// The most bytes of an output of `tool` that reach the model as they are.
     pub fn inline_bytes_of(&self, tool: &str) -> usize {
         if self.settings.own_limit.iter().any(|name| name == tool) { crate::config::MOST_INLINE_BYTES } else { self.settings.inline_bytes }

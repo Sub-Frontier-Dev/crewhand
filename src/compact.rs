@@ -106,6 +106,24 @@ const OVERFLOW_SIGNS: [&str; 14] = [
     "input is too long",
 ];
 
+/// Answers of `read` below this size are not worth a note.
+const LEAST_REPEAT_CHARS: usize = 1024;
+
+/// The note for a `read` whose text an earlier answer of the conversation still holds, word for word.
+/// The text is the same only if the call names the same lines and the file has not changed. A call
+/// that already got this note gets the text, so the model can ask for it again.
+pub fn repeated_read(history: &[Held], text: &str) -> Option<String> {
+    if text.len() < LEAST_REPEAT_CHARS {
+        return None;
+    }
+    let results = || history.iter().filter(|held| held.message["role"] == "tool").map(|held| text_of(&held.message));
+    let note = format!(
+        "[You read exactly these lines before, and the files have not changed since. That answer is still in this conversation, {} characters long. Send this call again only if you need the text a second time.]",
+        text.chars().count()
+    );
+    (results().any(|old| old == text) && !results().any(|old| old == note)).then_some(note)
+}
+
 pub fn text_of(message: &Value) -> &str {
     message["content"].as_str().unwrap_or("")
 }
@@ -254,6 +272,24 @@ async fn summarize(m: &Model<'_>, messages: &[Value], tools: &[Value], usage: &m
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_read_of_text_that_the_conversation_holds_gets_a_note_once() {
+        let tool = |seq: u64, text: &str| Held { seq, message: json!({"role": "tool", "tool_call_id": format!("c{seq}"), "content": text}) };
+        let file = "1: line\n".repeat(200);
+        let other = "1: other\n".repeat(200);
+        let mut history = vec![Held { seq: 1, message: json!({"role": "user", "content": file}) }, tool(2, &other)];
+        assert_eq!(repeated_read(&history, &file), None, "only an answer of a tool counts");
+        history.push(tool(3, &file));
+        let note = repeated_read(&history, &file).unwrap();
+        assert!(note.starts_with("[You read exactly these lines before") && note.contains("1600 characters"), "{note}");
+        assert_eq!(repeated_read(&history, &format!("{file}1: new\n")), None, "a changed file gives its text");
+        assert_eq!(repeated_read(&[tool(1, "short"), tool(2, "short")], "short"), None, "a short answer is not worth a note");
+        history.push(tool(4, &note));
+        assert_eq!(repeated_read(&history, &file), None, "the same call once more gives the text");
+        let pruned = prune(&file).map(|short| vec![tool(5, &short)]).unwrap_or_default();
+        assert_eq!(repeated_read(&pruned, &file), None, "a pruned answer no longer holds the text");
+    }
 
     #[test]
     fn a_long_result_keeps_its_head_and_tail() {
