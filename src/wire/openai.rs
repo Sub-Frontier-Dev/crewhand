@@ -39,7 +39,7 @@ pub(super) enum History {
 pub(super) enum Store {
     /// Each request says `"store": false`, so that the server keeps no copy of the conversation.
     Sent,
-    /// The server refuses the field.
+    /// The server refuses the field, so the endpoint cannot ask for it.
     Refused,
 }
 
@@ -96,9 +96,10 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
     let most = request.max_tokens.or(model.max_tokens);
     let level = request.choice.effort.as_deref();
     let placement = Placement::of(family, model);
-    let store = match family.store {
-        Store::Sent => endpoint.send_store,
-        Store::Refused => false,
+    let store = match (endpoint.send_store, family.store) {
+        (Some(send), _) => send,
+        (None, Store::Sent) => true,
+        (None, Store::Refused) => false,
     };
     let body = Body {
         model: &request.choice.model,

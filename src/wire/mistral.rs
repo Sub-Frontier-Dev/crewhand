@@ -14,8 +14,9 @@ use super::openai::{Family, History, Store};
 use super::{Collector, Lenient, ReasoningForm};
 
 /// The reasoning of each earlier answer goes back as thinking parts, whatever form its server
-/// used, and no request says `store`.
-pub(super) const FAMILY: Family = Family { history: History::Only(ReasoningForm::Thinking), store: Store::Refused, efforts: None };
+/// used, and no request says `store`. `reasoning_effort` takes low, high and max.
+pub(super) const FAMILY: Family =
+    Family { history: History::Only(ReasoningForm::Thinking), store: Store::Refused, efforts: Some(&[("low", "low"), ("high", "high"), ("max", "max")]) };
 
 /// A part of the content of a message, as a server sends it.
 #[derive(Deserialize)]
@@ -217,8 +218,8 @@ mod tests {
             answer("c", Some(("three", ReasoningForm::ReasoningText)), Vec::new()),
         ];
         let body = |endpoint: &Endpoint, model: &Model| Request { endpoint, model, choice: &Choice::default(), messages: &history, tools: &[], max_tokens: None }.body();
-        let kept = body(&Endpoint { send_store: true, ..mistral() }, &Model::default());
-        assert!(kept.get("store").is_none(), "the setting send_store does not reach this format");
+        let kept = body(&mistral(), &Model::default());
+        assert!(kept.get("store").is_none());
         for message in kept["messages"].as_array().unwrap() {
             assert!(["reasoning_content", "reasoning", "reasoning_text"].iter().all(|field| message.get(field).is_none()), "{message}");
             assert_eq!(message["content"][0]["type"], "thinking", "{message}");
@@ -227,17 +228,28 @@ mod tests {
         assert_eq!(dropped["messages"][2], json!({"role": "assistant", "content": "c"}), "drop leaves the reasoning out");
         let named = body(&mistral(), &Model { reasoning_field: Some(ReasoningForm::Thinking), ..Model::default() });
         assert_eq!(named["messages"], kept["messages"]);
+        let effort = |level: &str, model: &Model| {
+            let choice = Choice { model: "m".into(), effort: Some(level.into()) };
+            Request { endpoint: &mistral(), model, choice: &choice, messages: &[], tools: &[], max_tokens: None }.body().get("reasoning_effort").cloned()
+        };
+        assert_eq!(["low", "high", "max", "medium"].map(|level| effort(level, &Model::default())), [Some(json!("low")), Some(json!("high")), Some(json!("max")), None]);
+        let own = Model { efforts: Some([("medium".to_string(), Some("high".to_string()))].into_iter().collect()), ..Model::default() };
+        assert_eq!((effort("medium", &own), effort("max", &own)), (Some(json!("high")), None), "the table of the model wins over that of the family");
         let extra = Endpoint { extra_body: json!({"store": false}).as_object().unwrap().clone(), ..mistral() };
         assert_eq!(body(&extra, &Model::default())["store"], false, "a field of extra_body goes as it is");
     }
 
     #[test]
     fn mistral_refuses_a_reasoning_field_and_takes_thinking_parts() {
-        assert!(Wire::Mistral.check(None).is_ok() && Wire::Mistral.check(Some(ReasoningForm::Thinking)).is_ok());
+        assert!(Wire::Mistral.check_reasoning_field(None).is_ok() && Wire::Mistral.check_reasoning_field(Some(ReasoningForm::Thinking)).is_ok());
         for field in [ReasoningForm::ReasoningContent, ReasoningForm::Reasoning, ReasoningForm::ReasoningText] {
-            let error = Wire::Mistral.check(Some(field)).unwrap_err().to_string();
+            let error = Wire::Mistral.check_reasoning_field(Some(field)).unwrap_err().to_string();
             assert!(error.contains("reasoning_field") && error.contains("thinking"), "{error}");
-            assert!(Wire::OpenAi.check(Some(field)).is_ok());
+            assert!(Wire::OpenAi.check_reasoning_field(Some(field)).is_ok());
         }
+        let error = Wire::Mistral.check_send_store(Some(true)).unwrap_err().to_string();
+        assert!(error.contains("refuses the field store"), "{error}");
+        assert!(Wire::Mistral.check_send_store(Some(false)).is_ok() && Wire::Mistral.check_send_store(None).is_ok());
+        assert!(Wire::OpenAi.check_send_store(Some(true)).is_ok());
     }
 }

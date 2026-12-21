@@ -53,8 +53,8 @@ pub struct Endpoint {
     pub thinking_budget: Option<ThinkingBudget>,
     pub extra_body: Map<String, Value>,
     /// Whether each request says `"store": false`, so that the server keeps no copy of the conversation.
-    /// Off for a server that refuses a field that it does not know.
-    pub send_store: bool,
+    /// Off for a server that refuses a field that it does not know. Without it, the wire format decides.
+    pub send_store: Option<bool>,
     /// A header that gets the id of the session of each request, for servers that route by
     /// session, so that the requests of one agent find its prompt cache.
     pub session_header: Option<String>,
@@ -75,7 +75,7 @@ impl Default for Endpoint {
             retry: Retry::default(),
             thinking_budget: None,
             extra_body: Map::new(),
-            send_store: true,
+            send_store: None,
             session_header: None,
             wire: Wire::default(),
         }
@@ -827,7 +827,7 @@ impl Config {
         }
         for model in &self.models {
             let server = self.endpoint_for(&model.id);
-            server.wire.check(model.reasoning_field).with_context(|| format!("model {} of the endpoint {}", model.id, server.name))?;
+            server.wire.check_reasoning_field(model.reasoning_field).with_context(|| format!("model {} of the endpoint {}", model.id, server.name))?;
         }
         Ok(())
     }
@@ -908,6 +908,7 @@ fn check_server(field: &str, server: &Endpoint) -> Result<()> {
         bail!("{field}.parallel is 0: give the number of requests that the model server serves at once, at least 1");
     }
     check_headers(&format!("{field}.headers"), &server.headers)?;
+    server.wire.check_send_store(server.send_store).with_context(|| format!("{field}.send_store"))?;
     if let Some(name) = &server.session_header {
         check_headers(&format!("{field}.session_header"), &BTreeMap::from([(name.clone(), "session".to_string())]))?;
     }

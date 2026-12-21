@@ -219,7 +219,7 @@ fn the_effort_word_comes_from_the_table_of_the_model() {
 
 #[test]
 fn a_server_that_refuses_the_store_field_gets_none() {
-    let strict = Endpoint { send_store: false, ..Endpoint::default() };
+    let strict = Endpoint { send_store: Some(false), ..Endpoint::default() };
     let b = body_of(&strict, &Model::default(), &Choice { model: "m".into(), effort: Some("high".into()) }, &[Message::user("hi")], &[json!({"type": "function"})], Some(100));
     assert!(b.get("store").is_none());
     assert_eq!(
@@ -227,8 +227,10 @@ fn a_server_that_refuses_the_store_field_gets_none() {
         (json!("m"), json!(true), json!(100), json!("high")),
         "the other fields stay"
     );
-    let named = Endpoint { send_store: false, extra_body: json!({"store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
+    let named = Endpoint { send_store: Some(false), extra_body: json!({"store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
     assert_eq!(body_of(&named, &Model::default(), &Choice::default(), &[], &[], None)["store"], true, "a field of extra_body goes as it is");
     let from_yaml: Endpoint = serde_norway::from_str("base_url: http://x/v1\nsend_store: false\n").unwrap();
-    assert!(!from_yaml.send_store && Endpoint::default().send_store);
+    assert_eq!((from_yaml.send_store, Endpoint::default().send_store), (Some(false), None));
+    let asked = Endpoint { send_store: Some(true), ..Endpoint::default() };
+    assert_eq!(body_of(&asked, &Model::default(), &Choice::default(), &[], &[], None)["store"], false, "the default family sends it, as a setting of true does");
 }

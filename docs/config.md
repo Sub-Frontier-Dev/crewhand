@@ -48,7 +48,7 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. |
 | `thinking_budget.field`, `thinking_budget.by_effort` | none | A request field that gets a token budget for each thinking level. |
 | `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
-| `send_store` | `true` | Each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. The wire format `mistral` never sends the field. |
+| `send_store` | the wire format decides | `true`: each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. Without it, each wire format but `mistral` sends the field. |
 | `session_header` | none | A header that carries the session id, for servers that route by session. Each agent sends its own. |
 | `wire` | `openai` | The wire format of the server: the form of each request body and answer. See below. |
 | `name` | `default` | The name of the server in the session records. |
@@ -60,7 +60,9 @@ The wire format is a setting of the endpoint, because the server software decide
 | Value | For | What changes |
 |---|---|---|
 | `openai` | Most servers: vLLM, llama.cpp, SGLang, Ollama, LM Studio, OpenRouter and most cloud providers. | Nothing. The reasoning of an earlier answer goes back in the form that the server used for it, unless the model sets `reasoning_field`. |
-| `mistral` | The API of Mistral. | No request says `store`. The reasoning of each earlier answer goes back as a part of type `thinking` in the content of its message, whatever form it was recorded in. The server refuses a reasoning field such as `reasoning_content`, so a model of this endpoint can only set `reasoning_field` to `thinking`. |
+| `mistral` | The API of Mistral. | No request says `store`. The reasoning of each earlier answer goes back as a part of type `thinking` in the content of its message, whatever form it was recorded in. The server refuses a reasoning field such as `reasoning_content` and the field `store`, so a model of this endpoint can only set `reasoning_field` to `thinking`, and the endpoint cannot set `send_store` to `true`. The levels `low`, `high` and `max` send the effort word of the same name. |
+
+A setting of the endpoint or the model wins over what the wire format decides: `reasoning_field`, `reasoning_history`, `send_store`, `efforts`, `thinking_budget` and `extra_body`. A table of `efforts` replaces the table of the wire format. A level that the table does not hold sends no effort word.
 
 Both formats read the same answers. An answer that sends its reasoning in parts of type `thinking` marks that form, and with `openai` that reasoning goes back as parts too. So a Mistral server mostly works with `openai` and `send_store: false`. `mistral` also covers a history whose reasoning came in another form, such as a session that started on another server.
 
