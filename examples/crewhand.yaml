@@ -60,6 +60,9 @@ tool_output:
   read_bytes: 8192              # a read without limit gives this much of a long file, and says how to read on
   # own_limit: [mcp__docs__search]   # tools that limit their answers themselves: never a digest below 64000 bytes
 
+# limits:
+#   command_wait_ms: 180000     # a bash call waits at most this long, then its command goes on as a background job
+
 # MCP servers, over HTTP or over stdio:
 # mcp:
 #   - {name: docs, url: 'http://127.0.0.1:9000/mcp', bearer_env: DOCS_TOKEN}

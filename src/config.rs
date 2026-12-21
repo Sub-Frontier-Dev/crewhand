@@ -476,11 +476,29 @@ pub struct Limits {
     /// The most seconds of one turn. When they pass, the turn stops as at SIGTERM: the session
     /// stays, and the status is `timed_out`. None: no limit of crewhand, as the caller holds one.
     pub turn_timeout_secs: Option<u64>,
+    /// The most milliseconds that a call of `bash` waits for its command, whatever the call asks
+    /// for. A command that passes them goes on as a background job, so a lower value gives a model
+    /// the control back sooner when a command hangs. From `FEWEST_COMMAND_WAIT_MS` to
+    /// `tools::bash::MAX_TIMEOUT_MS`.
+    pub command_wait_ms: u64,
 }
+
+/// A shorter wait would move most commands to the background before they print a line.
+pub const FEWEST_COMMAND_WAIT_MS: u64 = 1000;
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { malformed_in_row: 3, turn_timeout_secs: None }
+        Limits { malformed_in_row: 3, turn_timeout_secs: None, command_wait_ms: crate::tools::bash::MAX_TIMEOUT_MS }
+    }
+}
+
+impl Limits {
+    fn check(&self) -> Result<()> {
+        let most = crate::tools::bash::MAX_TIMEOUT_MS;
+        if !(FEWEST_COMMAND_WAIT_MS..=most).contains(&self.command_wait_ms) {
+            bail!("limits.command_wait_ms is {}, but it must be from {FEWEST_COMMAND_WAIT_MS} to {most}", self.command_wait_ms);
+        }
+        Ok(())
     }
 }
 
@@ -750,6 +768,7 @@ impl Config {
         self.check_endpoint()?;
         self.check_sandbox()?;
         self.tool_output.check()?;
+        self.limits.check()?;
         self.check_tool_names()?;
         for hook in &self.hooks {
             if hook.command.is_empty() {

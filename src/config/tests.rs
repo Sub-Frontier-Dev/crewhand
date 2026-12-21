@@ -17,6 +17,20 @@ fn parse(yaml: &str) -> Result<Config> {
 }
 
 #[test]
+fn the_wait_of_a_command_has_a_default_and_a_range() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n";
+    assert_eq!(parse(base).unwrap().limits.command_wait_ms, crate::tools::bash::MAX_TIMEOUT_MS, "a missing setting is the old limit");
+    assert_eq!(parse(&format!("{base}limits: {{command_wait_ms: 180000}}\n")).unwrap().limits.command_wait_ms, 180_000);
+    for wrong in ["0", "999", "600001"] {
+        let error = format!("{:#}", parse(&format!("{base}limits: {{command_wait_ms: {wrong}}}\n")).unwrap_err());
+        assert!(error.contains("limits.command_wait_ms is"), "{wrong}: {error}");
+    }
+    for no_number in ["-5", "soon"] {
+        assert!(parse(&format!("{base}limits: {{command_wait_ms: {no_number}}}\n")).is_err(), "{no_number}");
+    }
+}
+
+#[test]
 fn a_tool_output_setting_that_cannot_work_is_refused() {
     let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n";
     let c = parse(&format!("{base}tool_output: {{inline_bytes: 8192}}\n")).unwrap();
