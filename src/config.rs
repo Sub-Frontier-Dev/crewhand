@@ -50,6 +50,9 @@ pub struct Endpoint {
     /// A field of the request that gets a token budget for each thinking level.
     pub thinking_budget: Option<ThinkingBudget>,
     pub extra_body: Map<String, Value>,
+    /// Whether each request says `"store": false`, so that the server keeps no copy of the conversation.
+    /// Off for a server that refuses a field that it does not know.
+    pub send_store: bool,
     /// A header that gets the id of the session of each request, for servers that route by
     /// session, so that the requests of one agent find its prompt cache.
     pub session_header: Option<String>,
@@ -67,6 +70,7 @@ impl Default for Endpoint {
             retry: Retry::default(),
             thinking_budget: None,
             extra_body: Map::new(),
+            send_store: true,
             session_header: None,
         }
     }

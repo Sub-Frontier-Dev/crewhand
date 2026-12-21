@@ -48,6 +48,7 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. |
 | `thinking_budget.field`, `thinking_budget.by_effort` | none | A request field that gets a token budget for each thinking level. |
 | `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
+| `send_store` | `true` | Each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. |
 | `session_header` | none | A header that carries the session id, for servers that route by session. Each agent sends its own. |
 | `name` | `default` | The name of the server in the session records. |
 

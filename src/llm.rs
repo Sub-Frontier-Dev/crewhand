@@ -80,8 +80,10 @@ pub fn body(endpoint: &Endpoint, model: &Model, choice: &Choice, messages: &[Val
         "messages": messages,
         "stream": true,
         "stream_options": {"include_usage": true},
-        "store": false,
     });
+    if endpoint.send_store {
+        body["store"] = json!(false);
+    }
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools.to_vec());
     }
@@ -487,5 +489,28 @@ mod tests {
         let extra = Endpoint { extra_body: json!({"top_k": 20, "store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
         let b = body(&extra, &Model::default(), &Choice::default(), &[], &[], None);
         assert_eq!((b["top_k"].clone(), b["store"].clone()), (json!(20), json!(true)), "the extra fields go last and win");
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_store_field_gets_none() {
+        let strict = Endpoint { send_store: false, ..Endpoint::default() };
+        let b = body(
+            &strict,
+            &Model::default(),
+            &Choice { model: "m".into(), effort: Some("high".into()) },
+            &[json!({"role": "user", "content": "hi"})],
+            &[json!({"type": "function"})],
+            Some(100),
+        );
+        assert!(b.get("store").is_none());
+        assert_eq!(
+            (b["model"].clone(), b["stream"].clone(), b["max_completion_tokens"].clone(), b["reasoning_effort"].clone()),
+            (json!("m"), json!(true), json!(100), json!("high")),
+            "the other fields stay"
+        );
+        let named = Endpoint { send_store: false, extra_body: json!({"store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
+        assert_eq!(body(&named, &Model::default(), &Choice::default(), &[], &[], None)["store"], true, "a field of extra_body goes as it is");
+        let from_yaml: Endpoint = serde_norway::from_str("base_url: http://x/v1\nsend_store: false\n").unwrap();
+        assert!(!from_yaml.send_store && Endpoint::default().send_store);
     }
 }
