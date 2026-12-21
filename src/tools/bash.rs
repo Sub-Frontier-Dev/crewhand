@@ -362,7 +362,13 @@ fn render(job: &Job, status: &Ended) -> String {
     out.trim_end().to_string()
 }
 
-pub async fn bash(jobs: &Jobs, sandbox: &Sandbox, args: &Value) -> Result<String> {
+/// The milliseconds that a call waits for its command: what it asks for, or the default, and at
+/// most `most`, the setting `limits.command_wait_ms`.
+fn wait_ms(asked: Option<f64>, most: u64) -> u64 {
+    asked.map_or(DEFAULT_TIMEOUT_MS, |t| t as u64).clamp(1, most.clamp(1, MAX_TIMEOUT_MS))
+}
+
+pub async fn bash(jobs: &Jobs, sandbox: &Sandbox, args: &Value, most_wait_ms: u64) -> Result<String> {
     let command = args["command"].as_str().context("bash needs a command")?;
     let workdir = match args["workdir"].as_str() {
         Some(dir) => sandbox.start.join(dir),
@@ -373,7 +379,7 @@ pub async fn bash(jobs: &Jobs, sandbox: &Sandbox, args: &Value) -> Result<String
         job.background.store(true, Ordering::SeqCst);
         return Ok(format!("started background job {}", job.id));
     }
-    let limit = args["timeoutMs"].as_f64().map_or(DEFAULT_TIMEOUT_MS, |t| t as u64).clamp(1, MAX_TIMEOUT_MS);
+    let limit = wait_ms(args["timeoutMs"].as_f64(), most_wait_ms);
     match job.wait(Duration::from_millis(limit)).await {
         Some(status) => {
             let mut text = rendered(&job, &status).await;
@@ -474,6 +480,24 @@ pub fn job_list(jobs: &Jobs) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_call_waits_as_long_as_it_asks_and_at_most_as_long_as_the_setting_allows() {
+        let cases = [
+            (None, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
+            (Some(5000.0), MAX_TIMEOUT_MS, 5000),
+            (Some(900_000.0), MAX_TIMEOUT_MS, MAX_TIMEOUT_MS),
+            (Some(600_000.0), 180_000, 180_000),
+            (None, 60_000, 60_000),
+            (Some(0.0), 180_000, 1),
+            (Some(5000.0), 180_000, 5000),
+            (Some(5000.0), 9_000_000, 5000),
+            (Some(900_000.0), 9_000_000, MAX_TIMEOUT_MS),
+        ];
+        for (asked, most, expected) in cases {
+            assert_eq!(wait_ms(asked, most), expected, "asked {asked:?}, most {most}");
+        }
+    }
 
     async fn plain(jobs: &Jobs, command: &str, timeout: u64) -> String {
         let job = jobs.start(&["bash".into(), "-c".into(), command.into()], &std::env::temp_dir(), command).unwrap();

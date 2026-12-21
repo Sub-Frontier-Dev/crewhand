@@ -159,7 +159,7 @@ impl Agent {
         let (cwd, view) = (self.cwd.clone(), self.shared.view.clone());
         let root = self.shared.cwd.clone();
         match tool {
-            Tool::Builtin(Builtin::Bash) => bash::bash(&self.jobs, &self.sandbox()?, args).await,
+            Tool::Builtin(Builtin::Bash) => bash::bash(&self.jobs, &self.sandbox()?, args, self.shared.config.limits.command_wait_ms).await,
             Tool::Builtin(Builtin::JobKill) => bash::job_kill(&self.jobs, args),
             Tool::Builtin(Builtin::Write) => {
                 let (writable, own) = (self.shared.writable, self.shared.tmp.own.clone());
