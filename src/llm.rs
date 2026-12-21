@@ -171,6 +171,11 @@ impl Collector {
         if let Some(text) = delta["content"].as_str() {
             self.reply.text.push_str(text);
         }
+        // Some servers send the content as a list of parts, and the first words of the answer in one
+        // chunk with the last part of the thinking.
+        for part in delta["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "text") {
+            self.reply.text.push_str(part["text"].as_str().unwrap_or_default());
+        }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             let index = call["index"].as_u64().map_or(self.reply.calls.len(), |i| i as usize);
             while self.reply.calls.len() <= index {
@@ -489,6 +494,25 @@ mod tests {
         let extra = Endpoint { extra_body: json!({"top_k": 20, "store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
         let b = body(&extra, &Model::default(), &Choice::default(), &[], &[], None);
         assert_eq!((b["top_k"].clone(), b["store"].clone()), (json!(20), json!(true)), "the extra fields go last and win");
+    }
+
+    #[test]
+    fn the_text_parts_of_a_content_list_belong_to_the_answer() {
+        let thinking = |text: &str| json!({"type": "thinking", "thinking": [{"type": "text", "text": text}]});
+        let chunk = |content: Value| json!({"choices": [{"index": 0, "delta": {"content": content}}]});
+        let mut c = Collector::default();
+        c.add(&chunk(json!("")));
+        c.add(&chunk(json!([thinking("I check the product.")])));
+        c.add(&chunk(json!([thinking(" Done."), {"type": "text", "text": "Status:"}])));
+        c.add(&chunk(json!(" done\n")));
+        c.add(&chunk(json!([{"type": "text", "text": "Not done: "}, {"type": "text", "text": "none"}])));
+        assert_eq!(c.finish().text, "Status: done\nNot done: none", "no thinking in the answer, and no word of the answer lost");
+        let mut whole = Collector::default();
+        whole.add(&json!({"choices": [{"index": 0, "message": {"role": "assistant", "content": [thinking("x"), {"type": "text", "text": "answer"}]}}]}));
+        assert_eq!(whole.finish().text, "answer", "an answer that is not streamed has the same parts");
+        let mut odd = Collector::default();
+        odd.add(&chunk(json!([{"type": "text"}, {"type": "image_url", "image_url": {"url": "u"}}, "bare"])));
+        assert_eq!(odd.finish().text, "", "a part without text or of another type adds nothing");
     }
 
     #[test]
