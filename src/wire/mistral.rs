@@ -7,6 +7,9 @@
 //! The server refuses a request with the field `store`, and a message with a reasoning field such
 //! as `reasoning_content`, with 422. A model that sees the thinking parts of its earlier answers
 //! reasons better, and an answer with only a thinking part beside its tool calls is taken.
+//!
+//! `reasoning_effort` takes only low, high and max, and the server refuses medium, xhigh and none
+//! with 422, so the other levels map to the next higher word that it takes.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +17,12 @@ use super::openai::{Family, History, Store};
 use super::{Collector, Lenient, ReasoningForm};
 
 /// The reasoning of each earlier answer goes back as thinking parts, whatever form its server
-/// used, and no request says `store`. `reasoning_effort` takes low, high and max.
-pub(super) const FAMILY: Family =
-    Family { history: History::Only(ReasoningForm::Thinking), store: Store::Refused, efforts: Some(&[("low", "low"), ("high", "high"), ("max", "max")]) };
+/// used, and no request says `store`.
+pub(super) const FAMILY: Family = Family {
+    history: History::Only(ReasoningForm::Thinking),
+    store: Store::Refused,
+    efforts: Some(&[("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+};
 
 /// A part of the content of a message, as a server sends it.
 #[derive(Deserialize)]
@@ -232,7 +238,10 @@ mod tests {
             let choice = Choice { model: "m".into(), effort: Some(level.into()) };
             Request { endpoint: &mistral(), model, choice: &choice, messages: &[], tools: &[], max_tokens: None }.body().get("reasoning_effort").cloned()
         };
-        assert_eq!(["low", "high", "max", "medium"].map(|level| effort(level, &Model::default())), [Some(json!("low")), Some(json!("high")), Some(json!("max")), None]);
+        assert_eq!(
+            ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(level, &Model::default())),
+            [Some(json!("low")), Some(json!("high")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None]
+        );
         let own = Model { efforts: Some([("medium".to_string(), Some("high".to_string()))].into_iter().collect()), ..Model::default() };
         assert_eq!((effort("medium", &own), effort("max", &own)), (Some(json!("high")), None), "the table of the model wins over that of the family");
         let extra = Endpoint { extra_body: json!({"store": false}).as_object().unwrap().clone(), ..mistral() };

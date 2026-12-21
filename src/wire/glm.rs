@@ -5,16 +5,20 @@
 //! `completion_tokens_details.reasoning_tokens`.
 //!
 //! The server takes `store: false`. It refuses `reasoning_effort: none` with 400, because these
-//! models always reason, so the table of effort words holds no level that sends none. The table
-//! maps low, high and max to the word of the same name. The reasoning of an earlier answer goes
-//! back in the form that the answer marked, and in `reasoning_content` when it marked none. The
-//! table and the form rest on the configs that run these models, not on a refusal of the server.
+//! models always reason, so the table of effort words holds no level that sends none.
+//! `reasoning_effort` takes low, medium, high and max, so xhigh maps to the next higher word that it
+//! takes, max. The reasoning of an earlier answer goes back in the form that the answer marked, and
+//! in `reasoning_content` when it marked none. The table and the form rest on the configs that run
+//! these models, not on a refusal of the server.
 
 use super::ReasoningForm;
 use super::openai::{Family, History, Store};
 
-pub(super) const FAMILY: Family =
-    Family { history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent }, store: Store::Sent, efforts: Some(&[("low", "low"), ("high", "high"), ("max", "max")]) };
+pub(super) const FAMILY: Family = Family {
+    history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
+    store: Store::Sent,
+    efforts: Some(&[("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+};
 
 #[cfg(test)]
 mod tests {
@@ -59,8 +63,12 @@ mod tests {
 
     #[test]
     fn the_settings_win_over_the_glm_defaults() {
-        let words: Vec<_> = ["low", "high", "max", "none", "off"].iter().map(|level| effort(Wire::Glm, &Model::default(), level)).collect();
-        assert_eq!(words, [Some(json!("low")), Some(json!("high")), Some(json!("max")), None, None], "no level sends the word none");
+        let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::Glm, &Model::default(), level));
+        assert_eq!(
+            words,
+            [Some(json!("low")), Some(json!("medium")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None],
+            "no level sends the word none"
+        );
         assert_eq!(effort(Wire::Glm, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
         let named = Model { reasoning_field: Some(ReasoningForm::Reasoning), ..Model::default() };
         assert_eq!(body(&endpoint(Wire::Glm), &named, None, &conversation())["messages"][5]["reasoning"], "Sure.", "a named field wins");

@@ -7,15 +7,19 @@
 //! `completion_tokens_details.reasoning_tokens`.
 //!
 //! The server takes `store: false`, and an earlier answer with `reasoning_content` beside its tool
-//! calls. `reasoning_effort` takes low, high and max. The reasoning of an earlier answer goes back
+//! calls. `reasoning_effort` takes low, high and max in the configs that run it, so the other levels
+//! map to the next higher of these words. The reasoning of an earlier answer goes back
 //! in the field that the answer came in, and in `reasoning_content` when it marked none: this
 //! fallback rests on the configs that run these models, not on a refusal of the server.
 
 use super::ReasoningForm;
 use super::openai::{Family, History, Store};
 
-pub(super) const FAMILY: Family =
-    Family { history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent }, store: Store::Sent, efforts: Some(&[("low", "low"), ("high", "high"), ("max", "max")]) };
+pub(super) const FAMILY: Family = Family {
+    history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
+    store: Store::Sent,
+    efforts: Some(&[("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+};
 
 #[cfg(test)]
 mod tests {
@@ -73,8 +77,12 @@ mod tests {
 
     #[test]
     fn the_settings_win_over_the_deepseek_defaults() {
-        let words: Vec<_> = ["low", "high", "max", "medium"].iter().map(|level| effort(Wire::DeepSeek, &Model::default(), level)).collect();
-        assert_eq!(words, [Some(json!("low")), Some(json!("high")), Some(json!("max")), None]);
+        let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::DeepSeek, &Model::default(), level));
+        assert_eq!(
+            words,
+            [Some(json!("low")), Some(json!("high")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None],
+            "a level never gets a lower word"
+        );
         assert_eq!(effort(Wire::DeepSeek, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
         let named = Model { reasoning_field: Some(ReasoningForm::Reasoning), ..Model::default() };
         let sent = body(&endpoint(Wire::DeepSeek), &named, None, &conversation());
