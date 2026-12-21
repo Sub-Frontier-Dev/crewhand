@@ -7,8 +7,8 @@
 //! `completion_tokens_details.reasoning_tokens`.
 //!
 //! The server takes `store: false`, and an earlier answer with `reasoning_content` beside its tool
-//! calls. `reasoning_effort` takes low, high and max in the configs that run it. So the level
-//! medium sends high, and xhigh sends max. The reasoning of an earlier answer goes back
+//! calls. `reasoning_effort` takes the words low, high and max, as the card of the model says. So the
+//! level medium sends low, and xhigh sends max. Two gateways refuse a number in place of a word. The reasoning of an earlier answer goes back
 //! in the field that the answer came in, and in `reasoning_content` when it marked none: this
 //! fallback rests on the configs that run these models, not on a refusal of the server.
 
@@ -18,7 +18,7 @@ use super::openai::{Family, History, Store};
 pub(super) const FAMILY: Family = Family {
     history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
     store: Store::Sent,
-    efforts: Some(&[("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+    efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
 };
 
 #[cfg(test)]
@@ -80,7 +80,7 @@ mod tests {
         let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::DeepSeek, &Model::default(), level));
         assert_eq!(
             words,
-            [Some(json!("low")), Some(json!("high")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None],
+            [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None],
             "a level never gets a lower word"
         );
         assert_eq!(effort(Wire::DeepSeek, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
