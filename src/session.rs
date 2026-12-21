@@ -377,17 +377,18 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crewhand-answers-{}", uuid::Uuid::new_v4().simple()));
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let call = |id: &str| Call { id: id.into(), name: "read".into(), arguments: "{\"file_path\": \"a\"}".into() };
-        let reasoning = |text: &str, form| Some(Reasoning { text: text.into(), form });
+        let reasoning = |text: &str, form| Some(Reasoning { text: text.into(), form: Some(form) });
         let answers = [
             Answer { text: "a".into(), reasoning: reasoning("why", ReasoningForm::Thinking), calls: vec![call("c1")] },
             Answer { text: "b".into(), reasoning: reasoning("so", ReasoningForm::Reasoning), calls: Vec::new() },
             Answer { text: String::new(), reasoning: reasoning("then", ReasoningForm::ReasoningText), calls: vec![call("c2"), call("c3")] },
             Answer { text: "plain".into(), ..Answer::default() },
+            Answer { text: "old".into(), reasoning: Some(Reasoning { text: "unmarked".into(), form: None }), calls: Vec::new() },
         ];
         for answer in &answers {
             let reply = Reply {
                 reasoning: answer.reasoning.as_ref().map(|r| r.text.clone()).unwrap_or_default(),
-                reasoning_form: answer.reasoning.as_ref().map(|r| r.form),
+                reasoning_form: answer.reasoning.as_ref().and_then(|r| r.form),
                 ..Reply::default()
             };
             s.assistant(1, 1, answer, &reply);

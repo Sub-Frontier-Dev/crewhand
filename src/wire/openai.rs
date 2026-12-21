@@ -1,9 +1,11 @@
-//! The chat completions API of OpenAI, the default wire format, which most servers speak: the
-//! request body, the messages in it, and the chunks of a stream or of a whole answer.
+//! The chat completions API of OpenAI, the base of each wire format: the request body, the
+//! messages in it, and the chunks of a stream or of a whole answer. A family of servers is a
+//! [`Family`], one set of parameters of this base, in a file of its own. [`FAMILY`] is the API
+//! itself, the default, which most servers speak.
 //!
 //! A server of this format sends the reasoning in one of the fields of [`ReasoningForm`]. The
 //! reader also takes the content parts of Mistral (`mistral.rs`), so an answer marks the form that
-//! its server used, and its reasoning goes back in that form.
+//! its server used, and its reasoning goes back in that form unless a family or a setting names one.
 
 use std::collections::BTreeMap;
 
@@ -13,22 +15,55 @@ use serde_json::{Map, Value, json};
 use super::{Answer, Collector, Lenient, Message, ReasoningForm, Request, Usage, mistral};
 use crate::config::{Model, ReasoningHistory};
 
+/// The parameters of a family of servers that speak this format. A setting of the endpoint or of
+/// the model wins over each of them.
+#[derive(Debug)]
+pub(super) struct Family {
+    /// Where the reasoning of earlier answers goes when the model names no form.
+    pub(super) history: History,
+    pub(super) store: Store,
+    /// The thinking level to the word of `reasoning_effort`, when the model has no table. A level
+    /// that the table does not hold sends no word. None sends each level as it is.
+    pub(super) efforts: Option<&'static [(&'static str, &'static str)]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum History {
+    /// In the form that each answer marked, and in `unmarked` for an answer that marked none.
+    AsMarked { unmarked: ReasoningForm },
+    /// In this form for each answer. The server refuses each other form.
+    Only(ReasoningForm),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Store {
+    /// Each request says `"store": false`, so that the server keeps no copy of the conversation.
+    Sent,
+    /// The server refuses the field.
+    Refused,
+}
+
+/// The chat completions API itself.
+pub(super) const FAMILY: Family = Family { history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent }, store: Store::Sent, efforts: None };
+
 /// Where the reasoning of the earlier answers goes in a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Placement {
-    /// In the form that the server of each answer used.
-    AsRecorded,
+    /// In the form that each answer marked, and in `unmarked` for an answer that marked none.
+    AsMarked {
+        unmarked: ReasoningForm,
+    },
     In(ReasoningForm),
     Nowhere,
 }
 
 impl Placement {
-    /// The default format puts the reasoning where the settings of the model say.
-    fn of(model: &Model) -> Placement {
-        match (model.reasoning_history, model.reasoning_field) {
-            (ReasoningHistory::Keep, None) => Placement::AsRecorded,
-            (ReasoningHistory::Keep, Some(form)) => Placement::In(form),
-            (ReasoningHistory::Drop, _) => Placement::Nowhere,
+    /// A form that the model names wins over the form of the family.
+    fn of(family: &Family, model: &Model) -> Placement {
+        match (model.reasoning_history, model.reasoning_field, family.history) {
+            (ReasoningHistory::Drop, _, _) => Placement::Nowhere,
+            (ReasoningHistory::Keep, Some(form), _) | (ReasoningHistory::Keep, None, History::Only(form)) => Placement::In(form),
+            (ReasoningHistory::Keep, None, History::AsMarked { unmarked }) => Placement::AsMarked { unmarked },
         }
     }
 }
@@ -55,16 +90,16 @@ struct StreamOptions {
     include_usage: bool,
 }
 
-pub(super) fn body(request: &Request) -> Value {
-    build(request, Placement::of(request.model), request.endpoint.send_store)
-}
-
-/// The body of a request, with the reasoning of earlier answers at `placement`, and with the
-/// field `store` if `store` is true.
-pub(super) fn build(request: &Request, placement: Placement, store: bool) -> Value {
+/// The body of a request to a server of `family`.
+pub(super) fn body(request: &Request, family: &Family) -> Value {
     let (endpoint, model) = (request.endpoint, request.model);
     let most = request.max_tokens.or(model.max_tokens);
     let level = request.choice.effort.as_deref();
+    let placement = Placement::of(family, model);
+    let store = match family.store {
+        Store::Sent => endpoint.send_store,
+        Store::Refused => false,
+    };
     let body = Body {
         model: &request.choice.model,
         messages: request.messages.iter().map(|m| message(m, placement)).collect(),
@@ -73,11 +108,7 @@ pub(super) fn build(request: &Request, placement: Placement, store: bool) -> Val
         store: store.then_some(false),
         tools: request.tools,
         max_completion_tokens: most,
-        // The table of the model gives the word that the server knows. null sends none.
-        reasoning_effort: level.and_then(|level| match &model.efforts {
-            Some(table) => table.get(level).and_then(Option::as_deref),
-            None => Some(level),
-        }),
+        reasoning_effort: level.and_then(|level| effort_word(family, model, level)),
     };
     let mut body = serde_json::to_value(body).expect("a body of strings, numbers and JSON values serializes");
     if let (Some(level), Some(thinking)) = (level, &endpoint.thinking_budget)
@@ -92,9 +123,20 @@ pub(super) fn build(request: &Request, placement: Placement, store: bool) -> Val
     body
 }
 
-/// The message as the default format sends it, with its reasoning in the form of its server.
+/// The word of `reasoning_effort` for a thinking level. The table of the model wins over that of
+/// the family, and in a table a word of null sends none.
+fn effort_word<'a>(family: &Family, model: &'a Model, level: &'a str) -> Option<&'a str> {
+    match (&model.efforts, family.efforts) {
+        (Some(table), _) => table.get(level).and_then(Option::as_deref),
+        (None, Some(table)) => table.iter().find(|(known, _)| *known == level).map(|(_, word)| *word),
+        (None, None) => Some(level),
+    }
+}
+
+/// The message as the default family sends it, with its reasoning in the form of its server.
 pub(super) fn recorded(message: &Message) -> Value {
-    serde_json::to_value(self::message(message, Placement::AsRecorded)).expect("a message of strings serializes")
+    let placement = Placement::of(&FAMILY, &Model::default());
+    serde_json::to_value(self::message(message, placement)).expect("a message of strings serializes")
 }
 
 #[derive(Serialize)]
@@ -183,7 +225,7 @@ fn assistant(answer: &Answer, placement: Placement) -> WireMessage<'_> {
     let reasoning = answer.reasoning.as_ref().filter(|r| !r.text.is_empty());
     let placed = match (reasoning, placement) {
         (None, _) | (Some(_), Placement::Nowhere) => None,
-        (Some(r), Placement::AsRecorded) => Some((r.form, r.text.as_str())),
+        (Some(r), Placement::AsMarked { unmarked }) => Some((r.form.unwrap_or(unmarked), r.text.as_str())),
         (Some(r), Placement::In(form)) => Some((form, r.text.as_str())),
     };
     let tool_calls = answer.calls.iter().map(|c| ToolCall { id: &c.id, kind: CallKind::Function, function: Function { name: &c.name, arguments: &c.arguments } }).collect();
