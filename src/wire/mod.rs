@@ -7,9 +7,10 @@
 //! The setting `wire` of an endpoint chooses the family. Each answer marks the form of its
 //! reasoning too, so the default format sends it back in that form without a setting.
 //!
-//! - `openai.rs`: the chat completions API, the default. Its request body, its messages and its chunks.
-//! - `mistral.rs`: Mistral. Its content parts, with the reasoning in parts of type `thinking`, and
-//!   its request body.
+//! - `openai.rs`: the chat completions API, the base of each family and the default family. Its
+//!   request body, its messages, its chunks, and the parameters of a family.
+//! - `mistral.rs`: the family of Mistral, and its content parts, with the reasoning in parts of
+//!   type `thinking`.
 
 mod mistral;
 mod openai;
@@ -35,16 +36,34 @@ pub enum Wire {
 }
 
 impl Wire {
-    /// Refuses a form for the reasoning of earlier answers that this family does not take.
+    fn family(self) -> &'static openai::Family {
+        match self {
+            Wire::OpenAi => &openai::FAMILY,
+            Wire::Mistral => &mistral::FAMILY,
+        }
+    }
+
+    /// Refuses a form for the reasoning of earlier answers that the server of this family refuses.
     pub fn check(self, reasoning_field: Option<ReasoningForm>) -> Result<()> {
-        match (self, reasoning_field) {
-            (Wire::OpenAi, _) | (Wire::Mistral, None | Some(ReasoningForm::Thinking)) => Ok(()),
-            (Wire::Mistral, Some(ReasoningForm::ReasoningContent | ReasoningForm::Reasoning | ReasoningForm::ReasoningText)) => {
+        match (self.family().history, reasoning_field) {
+            (openai::History::Only(only), Some(form)) if form != only => {
                 bail!(
-                    "the wire format mistral takes reasoning only as thinking parts, and it refuses a request with a reasoning field. Remove reasoning_field, or set it to thinking"
+                    "the wire format {} takes reasoning only as {}, and its server refuses another form. Remove reasoning_field, or set it to {}",
+                    word(self),
+                    word(only),
+                    word(only)
                 )
             }
+            (openai::History::AsMarked { .. } | openai::History::Only(_), _) => Ok(()),
         }
+    }
+}
+
+/// The word of a value in the config and the session, from serde.
+fn word(value: impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(Value::String(word)) => word,
+        other => format!("{other:?}"),
     }
 }
 
@@ -95,24 +114,24 @@ impl Answer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reasoning {
     pub text: String,
-    /// The form that the server used. It goes back in the same form, unless the model says otherwise.
-    pub form: ReasoningForm,
+    /// The form that the server used, or none when the answer marked none, such as the record of
+    /// an older session. It goes back in the same form, unless the family or the model names one.
+    pub form: Option<ReasoningForm>,
 }
 
 impl Reasoning {
-    /// The reasoning of a text, or none for an empty one. A form that is not known is the default.
+    /// The reasoning of a text, or none for an empty one.
     pub fn of(text: &str, form: Option<ReasoningForm>) -> Option<Reasoning> {
-        (!text.is_empty()).then(|| Reasoning { text: text.to_string(), form: form.unwrap_or_default() })
+        (!text.is_empty()).then(|| Reasoning { text: text.to_string(), form })
     }
 }
 
 /// Where the reasoning of a message is: a field of the message, or the thinking parts of its content.
 /// The words are those of the setting `reasoning_field` and of the field `reasoningField` of a
 /// session record.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningForm {
-    #[default]
     ReasoningContent,
     Reasoning,
     ReasoningText,
@@ -184,10 +203,7 @@ pub struct Request<'a> {
 impl Request<'_> {
     /// The body in the wire format of the endpoint.
     pub fn body(&self) -> Value {
-        match self.endpoint.wire {
-            Wire::OpenAi => openai::body(self),
-            Wire::Mistral => mistral::body(self),
-        }
+        openai::body(self, self.endpoint.wire.family())
     }
 }
 

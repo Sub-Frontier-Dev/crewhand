@@ -324,7 +324,7 @@ fn an_endpoint_names_its_wire_format() {
     let c = parse(&format!("{yaml}models: [{{id: m, endpoint: le, reasoning_field: thinking}}]\n")).unwrap();
     assert_eq!(c.endpoint_for("m").wire, Wire::Mistral);
     let error = format!("{:#}", parse(&format!("{yaml}models: [{{id: m, endpoint: le, reasoning_field: reasoning_content}}]\n")).unwrap_err());
-    assert!(error.contains("model m of the endpoint le") && error.contains("thinking parts"), "{error}");
+    assert!(error.contains("model m of the endpoint le") && error.contains("takes reasoning only as thinking"), "{error}");
     let c = parse("endpoint: {base_url: 'http://x/v1', wire: openai}\nagent: {model: m}\nmodels: [{id: m, reasoning_field: reasoning}]\n").unwrap();
     assert_eq!(c.endpoint.wire, Wire::OpenAi);
     let error = format!("{:#}", parse("endpoint: {base_url: 'http://x/v1', wire: anthropic}\nagent: {model: m}\n").unwrap_err());

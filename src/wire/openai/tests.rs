@@ -15,7 +15,7 @@ fn call(id: &str, arguments: &str) -> Call {
 }
 
 fn answer(text: &str, reasoning: Option<(&str, ReasoningForm)>, calls: Vec<Call>) -> Message {
-    let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form });
+    let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form: Some(form) });
     Message::Assistant(Answer { text: text.into(), reasoning, calls })
 }
 
@@ -191,6 +191,8 @@ fn an_answer_of_thoughts_alone_has_an_empty_text() {
     assert_eq!(answer("", Some(("PLAN-1", ReasoningForm::Reasoning)), vec![call("c1", "{}")]).json()["content"], Value::Null);
     let empty = answer("", Some(("", ReasoningForm::Reasoning)), Vec::new());
     assert_eq!(empty.json(), json!({"role": "assistant", "content": ""}), "an empty reasoning has no field");
+    let unmarked = Message::Assistant(Answer { text: "x".into(), reasoning: Some(Reasoning { text: "old".into(), form: None }), calls: Vec::new() });
+    assert_eq!(unmarked.json(), json!({"role": "assistant", "content": "x", "reasoning_content": "old"}), "an answer that marked no form goes back in the form of the family");
 }
 
 #[test]

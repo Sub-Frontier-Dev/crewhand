@@ -9,21 +9,13 @@
 //! reasons better, and an answer with only a thinking part beside its tool calls is taken.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::openai::{self, Placement};
-use super::{Collector, Lenient, ReasoningForm, Request};
-use crate::config::ReasoningHistory;
+use super::openai::{Family, History, Store};
+use super::{Collector, Lenient, ReasoningForm};
 
-/// The body of a request: the reasoning of each earlier answer as thinking parts, whatever form
-/// its server used, and no field `store`.
-pub(super) fn body(request: &Request) -> Value {
-    let placement = match request.model.reasoning_history {
-        ReasoningHistory::Keep => Placement::In(ReasoningForm::Thinking),
-        ReasoningHistory::Drop => Placement::Nowhere,
-    };
-    openai::build(request, placement, false)
-}
+/// The reasoning of each earlier answer goes back as thinking parts, whatever form its server
+/// used, and no request says `store`.
+pub(super) const FAMILY: Family = Family { history: History::Only(ReasoningForm::Thinking), store: Store::Refused, efforts: None };
 
 /// A part of the content of a message, as a server sends it.
 #[derive(Deserialize)]
@@ -33,6 +25,8 @@ pub(super) enum Part {
         #[serde(default)]
         text: Lenient<String>,
     },
+    /// The part can carry a `signature`, which is not kept: the models of this server send none,
+    /// and the server takes a thinking part without one in a later request.
     Thinking {
         #[serde(default)]
         thinking: Lenient<Vec<Lenient<ThinkingText>>>,
@@ -99,7 +93,7 @@ mod tests {
     }
 
     fn answer(text: &str, reasoning: Option<(&str, ReasoningForm)>, calls: Vec<Call>) -> Message {
-        let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form });
+        let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form: Some(form) });
         Message::Assistant(Answer { text: text.into(), reasoning, calls })
     }
 
