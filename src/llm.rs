@@ -24,6 +24,8 @@ pub struct Usage {
     pub input: u64,
     pub output: u64,
     pub cached: u64,
+    /// The part of `output` that the server counts as reasoning. None when the server does not say.
+    pub reasoning: Option<u64>,
 }
 
 impl Usage {
@@ -137,7 +139,10 @@ fn reasoning_in(message: &Value, field: &str) -> Value {
 fn usage_of(raw: &Value) -> Usage {
     let prompt = raw["prompt_tokens"].as_u64().unwrap_or(0);
     let cached = raw["prompt_tokens_details"]["cached_tokens"].as_u64().or(raw["prompt_cache_hit_tokens"].as_u64()).or(raw["cached_tokens"].as_u64()).unwrap_or(0);
-    Usage { input: prompt.saturating_sub(cached), output: raw["completion_tokens"].as_u64().unwrap_or(0), cached }
+    let output = raw["completion_tokens"].as_u64().unwrap_or(0);
+    // Some servers count the reasoning on top of completion_tokens. The part is never more than the whole.
+    let reasoning = raw["completion_tokens_details"]["reasoning_tokens"].as_u64().map(|n| n.min(output));
+    Usage { input: prompt.saturating_sub(cached), output, cached, reasoning }
 }
 
 #[derive(Default)]
@@ -326,6 +331,17 @@ mod tests {
         assert_eq!(r.reasoning_field, "reasoning_content");
         assert_eq!(r.calls, vec![Call { id: "a".into(), name: "bash".into(), arguments: "{\"command\": \"ls\"}".into() }]);
         assert_eq!((r.usage.input, r.usage.cached, r.usage.output, r.usage.prompt()), (60, 40, 7, 100));
+        assert_eq!(r.usage.reasoning, None, "a server that does not report the count leaves it unknown");
+    }
+
+    #[test]
+    fn the_reasoning_tokens_of_the_usage_are_read_when_the_server_reports_them() {
+        let usage = |raw: Value| usage_of(&raw).reasoning;
+        assert_eq!(usage(json!({"prompt_tokens": 9, "completion_tokens": 50, "completion_tokens_details": {"reasoning_tokens": 36}})), Some(36));
+        assert_eq!(usage(json!({"completion_tokens": 50, "completion_tokens_details": {"reasoning_tokens": 0}})), Some(0), "a reported zero is a count");
+        assert_eq!(usage(json!({"completion_tokens": 50, "completion_tokens_details": {"accepted_prediction_tokens": 3}})), None);
+        assert_eq!(usage(json!({"completion_tokens": 50})), None);
+        assert_eq!(usage(json!({"completion_tokens": 10, "completion_tokens_details": {"reasoning_tokens": 40}})), Some(10), "never more than the output");
     }
 
     /// A server that answers the requests in turn with the raw HTTP answers of `answers`, and

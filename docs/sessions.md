@@ -30,6 +30,12 @@ Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first 
 | `agent/cwd` | the new folder after `working_directory` |
 | `subagent/catalog` | a helper: its session id, name, label, start tool and folder |
 
+## Token usage
+
+The `usage` of an `assistant/message` and of a `compaction/summary` is `{"inputTokens", "outputTokens", "cacheReadTokens"}`. `inputTokens` does not hold the cached tokens. `outputTokens` is the whole answer, thinking included.
+
+`reasoningTokens` is the part of `outputTokens` that the model server counted as reasoning. It comes from `usage.completion_tokens_details.reasoning_tokens` of the answer. The field is there only when the server reported the count, and it is never more than `outputTokens`. A server that does not report it leaves the field out. A reader then has the `reasoning` part of the message, and can estimate the split from the length of its text. A session of an older crewhand has no such field either.
+
 ## Continuing a session
 
 `crewhand run --resume ID` reads the records back into the history: the messages, the folder, the prompt tokens of the last request and the helpers. A tool call without a result, for example after a stop, gets a closing result, so that the history stays valid for the model server.
