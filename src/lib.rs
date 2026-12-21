@@ -16,6 +16,7 @@ pub mod prompts;
 mod repeat;
 mod session;
 pub mod tools;
+mod wire;
 pub mod worker;
 
 /// The lock of a mutex, also after another holder panicked. A panic is no reason to stop a worker,

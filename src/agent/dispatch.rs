@@ -13,6 +13,7 @@ use super::Agent;
 use crate::hooks::Call;
 use crate::tools::kind::{Builtin, LongOutput, Tool};
 use crate::tools::{self, bash, fs, mcp};
+use crate::wire::Message;
 
 /// Runs a file tool on a thread of the blocking pool, so that the agents, the timers and the
 /// signal handler go on while it reads, and several reads of one answer run at the same time.
@@ -171,7 +172,7 @@ impl Agent {
             }
             Tool::Builtin(Builtin::ReadImage) => {
                 let (text, url) = blocking(move |a| fs::read_image(&cwd, &view, &a), args).await?;
-                self.images.push(json!({"role": "user", "content": [{"type": "text", "text": "The image of read_image:"}, {"type": "image_url", "image_url": {"url": url}}]}));
+                self.images.push(Message::User { text: "The image of read_image:".into(), images: vec![url] });
                 Ok(text)
             }
             Tool::Builtin(Builtin::WorkingDirectory) => self.working_directory(args),

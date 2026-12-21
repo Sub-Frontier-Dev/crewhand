@@ -1,0 +1,326 @@
+//! The chat completions API of OpenAI, the default wire format, which most servers speak: the
+//! request body, the messages in it, and the chunks of a stream or of a whole answer.
+//!
+//! A server of this format sends the reasoning in one of the fields of [`ReasoningForm`]. The
+//! reader also takes the content parts of Mistral (`mistral.rs`), so an answer marks the form that
+//! its server used, and its reasoning goes back in that form.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::{Answer, Collector, Lenient, Message, ReasoningForm, Request, Usage, mistral};
+use crate::config::{Model, ReasoningHistory};
+
+/// Where the reasoning of the earlier answers goes in a request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Placement {
+    /// In the form that the server of each answer used.
+    AsRecorded,
+    In(ReasoningForm),
+    Nowhere,
+}
+
+impl Placement {
+    /// The default format puts the reasoning where the settings of the model say.
+    fn of(model: &Model) -> Placement {
+        match (model.reasoning_history, model.reasoning_field) {
+            (ReasoningHistory::Keep, None) => Placement::AsRecorded,
+            (ReasoningHistory::Keep, Some(form)) => Placement::In(form),
+            (ReasoningHistory::Drop, _) => Placement::Nowhere,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Body<'a> {
+    model: &'a str,
+    messages: Vec<WireMessage<'a>>,
+    stream: bool,
+    stream_options: StreamOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    store: Option<bool>,
+    #[serde(skip_serializing_if = "<[Value]>::is_empty")]
+    tools: &'a [Value],
+    /// The name of the current API. Servers that know only max_tokens read it as that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+pub(super) fn body(request: &Request) -> Value {
+    build(request, Placement::of(request.model), request.endpoint.send_store)
+}
+
+/// The body of a request, with the reasoning of earlier answers at `placement`, and with the
+/// field `store` if `store` is true.
+pub(super) fn build(request: &Request, placement: Placement, store: bool) -> Value {
+    let (endpoint, model) = (request.endpoint, request.model);
+    let most = request.max_tokens.or(model.max_tokens);
+    let level = request.choice.effort.as_deref();
+    let body = Body {
+        model: &request.choice.model,
+        messages: request.messages.iter().map(|m| message(m, placement)).collect(),
+        stream: true,
+        stream_options: StreamOptions { include_usage: true },
+        store: store.then_some(false),
+        tools: request.tools,
+        max_completion_tokens: most,
+        // The table of the model gives the word that the server knows. null sends none.
+        reasoning_effort: level.and_then(|level| match &model.efforts {
+            Some(table) => table.get(level).and_then(Option::as_deref),
+            None => Some(level),
+        }),
+    };
+    let mut body = serde_json::to_value(body).expect("a body of strings, numbers and JSON values serializes");
+    if let (Some(level), Some(thinking)) = (level, &endpoint.thinking_budget)
+        && let Some(budget) = thinking.by_effort.get(level).copied()
+    {
+        let budget = most.map_or(budget, |m| budget.min(m.saturating_sub(1024).max(1)));
+        body[thinking.field.as_str()] = json!(budget);
+    }
+    for (key, value) in &endpoint.extra_body {
+        body[key.as_str()] = value.clone();
+    }
+    body
+}
+
+/// The message as the default format sends it, with its reasoning in the form of its server.
+pub(super) fn recorded(message: &Message) -> Value {
+    serde_json::to_value(self::message(message, Placement::AsRecorded)).expect("a message of strings serializes")
+}
+
+#[derive(Serialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+enum WireMessage<'a> {
+    System {
+        content: &'a str,
+    },
+    User {
+        content: UserContent<'a>,
+    },
+    Assistant {
+        content: Option<AssistantContent<'a>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<ToolCall<'a>>,
+        /// The reasoning in its field, or nothing.
+        #[serde(flatten)]
+        reasoning: BTreeMap<ReasoningForm, &'a str>,
+    },
+    Tool {
+        tool_call_id: &'a str,
+        content: &'a str,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum UserContent<'a> {
+    Text(&'a str),
+    Parts(Vec<UserPart<'a>>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum UserPart<'a> {
+    Text { text: &'a str },
+    ImageUrl { image_url: ImageUrl<'a> },
+}
+
+#[derive(Serialize)]
+struct ImageUrl<'a> {
+    url: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum AssistantContent<'a> {
+    Text(&'a str),
+    Parts(Vec<mistral::SentPart<'a>>),
+}
+
+#[derive(Serialize)]
+struct ToolCall<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    kind: CallKind,
+    function: Function<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CallKind {
+    Function,
+}
+
+#[derive(Serialize)]
+struct Function<'a> {
+    name: &'a str,
+    arguments: &'a str,
+}
+
+fn message(message: &Message, placement: Placement) -> WireMessage<'_> {
+    match message {
+        Message::System(text) => WireMessage::System { content: text },
+        Message::User { text, images } if images.is_empty() => WireMessage::User { content: UserContent::Text(text) },
+        Message::User { text, images } => {
+            let images = images.iter().map(|url| UserPart::ImageUrl { image_url: ImageUrl { url } });
+            WireMessage::User { content: UserContent::Parts(std::iter::once(UserPart::Text { text }).chain(images).collect()) }
+        }
+        Message::Assistant(answer) => assistant(answer, placement),
+        Message::Tool { call_id, text } => WireMessage::Tool { tool_call_id: call_id, content: text },
+    }
+}
+
+fn assistant(answer: &Answer, placement: Placement) -> WireMessage<'_> {
+    let reasoning = answer.reasoning.as_ref().filter(|r| !r.text.is_empty());
+    let placed = match (reasoning, placement) {
+        (None, _) | (Some(_), Placement::Nowhere) => None,
+        (Some(r), Placement::AsRecorded) => Some((r.form, r.text.as_str())),
+        (Some(r), Placement::In(form)) => Some((form, r.text.as_str())),
+    };
+    let tool_calls = answer.calls.iter().map(|c| ToolCall { id: &c.id, kind: CallKind::Function, function: Function { name: &c.name, arguments: &c.arguments } }).collect();
+    if let Some((ReasoningForm::Thinking, thinking)) = placed {
+        let content = Some(AssistantContent::Parts(mistral::content(thinking, &answer.text)));
+        return WireMessage::Assistant { content, tool_calls, reasoning: BTreeMap::new() };
+    }
+    // Next to tool calls, an empty text is null, as most chat templates expect it. Without a call,
+    // an empty text stays a text: strict servers refuse a message that has neither, such as an
+    // answer of thoughts alone, and then each later request of the session fails.
+    let content = (!answer.text.is_empty() || answer.calls.is_empty()).then_some(AssistantContent::Text(&answer.text));
+    WireMessage::Assistant { content, tool_calls, reasoning: placed.into_iter().collect() }
+}
+
+/// One event of a stream, or a whole answer.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Chunk {
+    choices: Lenient<Vec<Lenient<ChunkChoice>>>,
+    usage: Lenient<RawUsage>,
+    error: Lenient<Map<String, Value>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ChunkChoice {
+    /// A stream sends a delta, a whole answer a message of the same shape.
+    delta: Lenient<Delta>,
+    message: Lenient<Delta>,
+    finish_reason: Lenient<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Delta {
+    content: Lenient<Content>,
+    reasoning_content: Lenient<String>,
+    reasoning: Lenient<String>,
+    reasoning_text: Lenient<String>,
+    tool_calls: Lenient<Vec<Lenient<CallDelta>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Parts(Vec<Lenient<mistral::Part>>),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CallDelta {
+    index: Lenient<u64>,
+    id: Lenient<String>,
+    function: Lenient<FunctionDelta>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FunctionDelta {
+    name: Lenient<String>,
+    arguments: Lenient<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawUsage {
+    prompt_tokens: Lenient<u64>,
+    completion_tokens: Lenient<u64>,
+    prompt_tokens_details: Lenient<PromptDetails>,
+    /// The name of DeepSeek for the cached tokens.
+    prompt_cache_hit_tokens: Lenient<u64>,
+    cached_tokens: Lenient<u64>,
+    completion_tokens_details: Lenient<CompletionDetails>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PromptDetails {
+    cached_tokens: Lenient<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct CompletionDetails {
+    reasoning_tokens: Lenient<u64>,
+}
+
+impl RawUsage {
+    fn generic(self) -> Usage {
+        let prompt = self.prompt_tokens.0.unwrap_or(0);
+        let cached = self.prompt_tokens_details.0.and_then(|d| d.cached_tokens.0).or(self.prompt_cache_hit_tokens.0).or(self.cached_tokens.0).unwrap_or(0);
+        let output = self.completion_tokens.0.unwrap_or(0);
+        // Some servers count the reasoning on top of completion_tokens. The part is never more than the whole.
+        let reasoning = self.completion_tokens_details.0.and_then(|d| d.reasoning_tokens.0).map(|n| n.min(output));
+        Usage { input: prompt.saturating_sub(cached), output, cached, reasoning }
+    }
+}
+
+impl Chunk {
+    /// The error that the server sent in place of an answer.
+    pub fn error(&self) -> Option<Value> {
+        self.error.0.clone().map(Value::Object)
+    }
+
+    pub(super) fn read_into(self, collector: &mut Collector) {
+        if let Some(usage) = self.usage.0 {
+            collector.reply.usage = usage.generic();
+        }
+        let Some(choice) = self.choices.0.and_then(|choices| choices.into_iter().next()).and_then(|first| first.0) else { return };
+        if let Some(delta) = choice.delta.0.or(choice.message.0) {
+            delta.read_into(collector);
+        }
+        if let Some(finish) = choice.finish_reason.0 {
+            collector.reply.finish = finish;
+        }
+    }
+}
+
+impl Delta {
+    fn read_into(self, collector: &mut Collector) {
+        let fields = [(ReasoningForm::ReasoningContent, self.reasoning_content), (ReasoningForm::Reasoning, self.reasoning), (ReasoningForm::ReasoningText, self.reasoning_text)];
+        if let Some((form, text)) = fields.into_iter().find_map(|(form, text)| Some((form, text.0?))) {
+            collector.reasoning(&text, form);
+        }
+        match self.content.0 {
+            Some(Content::Text(text)) => collector.reply.text.push_str(&text),
+            Some(Content::Parts(parts)) => parts.into_iter().filter_map(|part| part.0).for_each(|part| part.read_into(collector)),
+            None => {}
+        }
+        for call in self.tool_calls.0.into_iter().flatten() {
+            let call = call.0.unwrap_or_default();
+            let function = call.function.0.unwrap_or_default();
+            collector.call(call.index.0.map(|i| i as usize), call.id.0, function.name.0, function.arguments.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

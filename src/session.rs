@@ -10,7 +10,10 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::wire::{Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Reply, Usage};
 
 pub const FILE: &str = "session.v4.jsonl.zstd";
 
@@ -42,7 +45,7 @@ pub struct Session {
 #[derive(Clone, Debug)]
 pub struct Held {
     pub seq: u64,
-    pub message: Value,
+    pub message: Message,
 }
 
 impl Session {
@@ -106,7 +109,7 @@ fn text_part(text: &str) -> Value {
 
 /// `reasoningTokens` is there only when the server reported it, so a reader can tell a count of
 /// zero from no count.
-fn usage_json(usage: &crate::llm::Usage) -> Value {
+fn usage_json(usage: &Usage) -> Value {
     let mut json = json!({"inputTokens": usage.input, "outputTokens": usage.output, "cacheReadTokens": usage.cached});
     if let Some(reasoning) = usage.reasoning {
         json["reasoningTokens"] = json!(reasoning);
@@ -146,13 +149,14 @@ impl Session {
         self.record("request/context", json!({"provider": provider, "model": model, "contextWindow": window}));
     }
 
-    /// An answer of the model. `parts` are its content parts, with the arguments of each call as
-    /// they went back to the server.
-    pub fn assistant(&mut self, turn: u64, step: u64, parts: &Value, reply: &crate::llm::Reply) -> u64 {
+    /// An answer of the model, with the arguments of each call as they go back to the server, and
+    /// the facts of its `reply`. A replay reads the same answer back.
+    pub fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply) -> u64 {
+        let form = reply.reasoning_form.map_or(json!(""), |form| json!(form));
         self.record(
             "assistant/message",
-            json!({"turn": turn, "step": step, "message": {"role": "assistant", "content": parts}, "usage": usage_json(&reply.usage),
-                   "finishReason": reply.finish, "reasoningField": reply.reasoning_field}),
+            json!({"turn": turn, "step": step, "message": {"role": "assistant", "content": Part::all(answer)}, "usage": usage_json(&reply.usage),
+                   "finishReason": reply.finish, "reasoningField": form}),
         )
     }
 
@@ -171,7 +175,7 @@ impl Session {
         self.record("tool/result", data)
     }
 
-    pub fn tool_result_pruned(&mut self, old: u64, call_id: &Value, text: &str) {
+    pub fn tool_result_pruned(&mut self, old: u64, call_id: &str, text: &str) {
         self.record("compaction/prune", json!({"shadowedRange": {"start": old, "end": old}, "shadowedSeqs": [old]}));
         self.record(
             "tool/result",
@@ -189,7 +193,7 @@ impl Session {
     }
 
     /// The summary of a compaction. The history keeps the records `kept`, after the checkpoint.
-    pub fn compaction_summary(&mut self, id: &str, summary: &str, usage: &crate::llm::Usage, kept: &[u64], checkpoint: &str) -> u64 {
+    pub fn compaction_summary(&mut self, id: &str, summary: &str, usage: &Usage, kept: &[u64], checkpoint: &str) -> u64 {
         self.record(
             "compaction/summary",
             json!({"compactionId": id, "summary": text_part(summary), "usage": usage_json(usage), "keptSeqs": kept, "insertAfter": null, "checkpoint": checkpoint}),
@@ -226,25 +230,41 @@ fn text_parts(content: &Value) -> String {
     }
 }
 
-/// The message of the model API for an assistant record. Its reasoning goes back in the field
-/// that the server used: a model that sees earlier turns without their reasoning stops to
-/// reason.
-pub fn assistant_message(content: &Value, reasoning_field: &str) -> Value {
-    let parts = content.as_array().cloned().unwrap_or_default();
-    let text: String = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
-    let calls: Vec<Value> = parts
-        .iter()
-        .filter(|p| p["type"] == "tool-call")
-        .map(|p| json!({"id": p["id"], "type": "function", "function": {"name": p["name"], "arguments": p["arguments"]}}))
-        .collect();
-    let reasoning: String = parts.iter().filter(|p| p["type"] == "reasoning").filter_map(|p| p["text"].as_str()).collect();
-    // Without a call, an empty text stays a text: strict servers refuse a message that has neither,
-    // such as an answer of thoughts alone, and then each later request of the session fails.
-    let mut message = json!({"role": "assistant", "content": text});
-    if !calls.is_empty() {
-        message["tool_calls"] = Value::Array(calls);
+/// A part of the content of an assistant record.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum Part {
+    Reasoning { text: String },
+    Text { text: String },
+    ToolCall { id: String, name: String, arguments: String },
+}
+
+impl Part {
+    fn all(answer: &Answer) -> Vec<Part> {
+        let reasoning = answer.reasoning.iter().filter(|r| !r.text.is_empty()).map(|r| Part::Reasoning { text: r.text.clone() });
+        let text = (!answer.text.is_empty()).then(|| Part::Text { text: answer.text.clone() });
+        let calls = answer.calls.iter().map(|c| Part::ToolCall { id: c.id.clone(), name: c.name.clone(), arguments: c.arguments.clone() });
+        reasoning.chain(text).chain(calls).collect()
     }
-    crate::llm::with_reasoning(&message, Some(&reasoning), if reasoning_field.is_empty() { "reasoning_content" } else { reasoning_field })
+}
+
+/// The message of an assistant record. Its reasoning keeps the form that the server used: a model
+/// that sees earlier turns without their reasoning stops to reason. A record without a form has
+/// the default form.
+pub fn assistant_message(content: &Value, reasoning_field: &str) -> Message {
+    // A Lenient value takes any JSON, so this never fails.
+    let parts: Lenient<Vec<Lenient<Part>>> = Lenient::deserialize(content).unwrap_or_default();
+    let mut answer = Answer::default();
+    let mut reasoning = String::new();
+    for part in parts.0.into_iter().flatten().filter_map(|part| part.0) {
+        match part {
+            Part::Reasoning { text } => reasoning.push_str(&text),
+            Part::Text { text } => answer.text.push_str(&text),
+            Part::ToolCall { id, name, arguments } => answer.calls.push(Call { id, name, arguments }),
+        }
+    }
+    answer.reasoning = Reasoning::of(&reasoning, ReasoningForm::parse(reasoning_field));
+    Message::Assistant(answer)
 }
 
 impl Replay {
@@ -259,7 +279,7 @@ impl Replay {
             let data = &record["data"];
             let held = |message| Held { seq, message };
             match record["type"].as_str().unwrap_or("") {
-                "user/message" => replay.history.push(held(json!({"role": "user", "content": text_parts(&data["content"])}))),
+                "user/message" => replay.history.push(held(Message::user(text_parts(&data["content"])))),
                 "assistant/message" => {
                     replay.history.push(held(assistant_message(&data["message"]["content"], data["reasoningField"].as_str().unwrap_or(""))));
                     let usage = &data["usage"];
@@ -268,16 +288,16 @@ impl Replay {
                 "tool/result" if data["replaces"].is_u64() => {
                     // A pruned result takes the place of the full one.
                     let old = data["replaces"].as_u64();
-                    let text = text_parts(&data["message"]["content"]);
-                    if let Some(h) = replay.history.iter_mut().find(|h| Some(h.seq) == old) {
-                        h.message["content"] = Value::String(text);
+                    if let Some(Held { message: Message::Tool { text, .. }, .. }) = replay.history.iter_mut().find(|h| Some(h.seq) == old) {
+                        *text = text_parts(&data["message"]["content"]);
                     }
                 }
                 "subagent/catalog" => replay.helpers.push(data.clone()),
                 "agent/cwd" => replay.cwd = data["cwd"].as_str().map(str::to_string),
                 "tool/result" => {
                     let m = &data["message"];
-                    replay.history.push(held(json!({"role": "tool", "tool_call_id": m["toolCallId"], "content": text_parts(&m["content"])})));
+                    let call_id = m["toolCallId"].as_str().unwrap_or_default().to_string();
+                    replay.history.push(held(Message::Tool { call_id, text: text_parts(&m["content"]) }));
                 }
                 "compaction/summary" => {
                     let kept: Vec<u64> = data["keptSeqs"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
@@ -286,7 +306,7 @@ impl Replay {
                     let after = data["insertAfter"].as_u64();
                     let at = replay.history.iter().position(|h| Some(h.seq) == after).map_or(0, |i| i + 1);
                     let text = data["checkpoint"].as_str().unwrap_or("").to_string();
-                    replay.history.insert(at, held(json!({"role": "user", "content": text})));
+                    replay.history.insert(at, held(Message::user(text)));
                     replay.last_prompt = 0;
                 }
                 _ => {}
@@ -301,17 +321,20 @@ impl Replay {
     fn close_open_calls(&mut self) {
         let mut at = 0;
         while at < self.history.len() {
-            let calls: Vec<String> = self.history[at].message["tool_calls"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect();
+            let calls: Vec<String> = match &self.history[at].message {
+                Message::Assistant(answer) => answer.calls.iter().map(|c| c.id.clone()).collect(),
+                Message::System(_) | Message::User { .. } | Message::Tool { .. } => Vec::new(),
+            };
             let mut next = at + 1;
             let mut answered = Vec::new();
-            while next < self.history.len() && self.history[next].message["role"] == "tool" {
-                answered.push(self.history[next].message["tool_call_id"].as_str().unwrap_or("").to_string());
+            while let Some(Held { message: Message::Tool { call_id, .. }, .. }) = self.history.get(next) {
+                answered.push(call_id.clone());
                 next += 1;
             }
             let seq = self.history[at].seq;
             for id in calls.iter().filter(|id| !answered.contains(id)) {
-                let result =
-                    json!({"role": "tool", "tool_call_id": id, "content": "This tool call did not run: the harness stopped before it, or its arguments were not valid JSON."});
+                let text = "This tool call did not run: the harness stopped before it, or its arguments were not valid JSON.";
+                let result = Message::Tool { call_id: id.clone(), text: text.to_string() };
                 self.history.insert(next, Held { seq, message: result });
                 next += 1;
             }
@@ -329,31 +352,61 @@ mod tests {
         let parts = json!([{"type": "reasoning", "text": "why"}, {"type": "text", "text": "answer"}, {"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
         let calls = json!([{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]);
         let thinking = json!({"type": "thinking", "thinking": [{"type": "text", "text": "why"}]});
-        assert_eq!(assistant_message(&parts, "thinking"), json!({"role": "assistant", "content": [thinking, {"type": "text", "text": "answer"}], "tool_calls": calls}));
-        assert_eq!(assistant_message(&parts, "reasoning"), json!({"role": "assistant", "content": "answer", "reasoning": "why", "tool_calls": calls}));
-        assert_eq!(assistant_message(&parts, ""), json!({"role": "assistant", "content": "answer", "reasoning_content": "why", "tool_calls": calls}));
+        assert_eq!(assistant_message(&parts, "thinking").json(), json!({"role": "assistant", "content": [thinking, {"type": "text", "text": "answer"}], "tool_calls": calls}));
+        assert_eq!(assistant_message(&parts, "reasoning").json(), json!({"role": "assistant", "content": "answer", "reasoning": "why", "tool_calls": calls}));
+        assert_eq!(assistant_message(&parts, "").json(), json!({"role": "assistant", "content": "answer", "reasoning_content": "why", "tool_calls": calls}));
         let only_call = json!([{"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
-        assert_eq!(assistant_message(&only_call, "thinking"), json!({"role": "assistant", "content": null, "tool_calls": calls}));
-        assert_eq!(assistant_message(&json!([{"type": "reasoning", "text": "why"}]), "reasoning_content"), json!({"role": "assistant", "content": "", "reasoning_content": "why"}));
+        assert_eq!(assistant_message(&only_call, "thinking").json(), json!({"role": "assistant", "content": null, "tool_calls": calls}));
+        assert_eq!(
+            assistant_message(&json!([{"type": "reasoning", "text": "why"}]), "reasoning_content").json(),
+            json!({"role": "assistant", "content": "", "reasoning_content": "why"})
+        );
     }
 
     #[test]
     fn an_answer_without_a_call_has_a_text_even_if_it_is_empty() {
         let thought = json!({"type": "reasoning", "text": "PLAN-1"});
         let call = json!({"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"});
-        assert_eq!(assistant_message(&json!([thought]), "reasoning"), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
-        assert_eq!(assistant_message(&json!([]), ""), json!({"role": "assistant", "content": ""}));
-        assert_eq!(assistant_message(&json!([thought, call]), "")["content"], Value::Null);
+        assert_eq!(assistant_message(&json!([thought]), "reasoning").json(), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
+        assert_eq!(assistant_message(&json!([]), "").json(), json!({"role": "assistant", "content": ""}));
+        assert_eq!(assistant_message(&json!([thought, call]), "").json()["content"], Value::Null);
+    }
+
+    #[test]
+    fn a_replay_reads_back_the_answer_that_the_record_holds() {
+        let root = std::env::temp_dir().join(format!("crewhand-answers-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+        let call = |id: &str| Call { id: id.into(), name: "read".into(), arguments: "{\"file_path\": \"a\"}".into() };
+        let reasoning = |text: &str, form| Some(Reasoning { text: text.into(), form });
+        let answers = [
+            Answer { text: "a".into(), reasoning: reasoning("why", ReasoningForm::Thinking), calls: vec![call("c1")] },
+            Answer { text: "b".into(), reasoning: reasoning("so", ReasoningForm::Reasoning), calls: Vec::new() },
+            Answer { text: String::new(), reasoning: reasoning("then", ReasoningForm::ReasoningText), calls: vec![call("c2"), call("c3")] },
+            Answer { text: "plain".into(), ..Answer::default() },
+        ];
+        for answer in &answers {
+            let reply = Reply {
+                reasoning: answer.reasoning.as_ref().map(|r| r.text.clone()).unwrap_or_default(),
+                reasoning_form: answer.reasoning.as_ref().map(|r| r.form),
+                ..Reply::default()
+            };
+            s.assistant(1, 1, answer, &reply);
+        }
+        let (_, replay) = Session::open(&root, &s.id).unwrap();
+        let read: Vec<Message> = replay.history.into_iter().map(|h| h.message).filter(|m| matches!(m, Message::Assistant(_))).collect();
+        let written: Vec<Message> = answers.into_iter().map(Message::Assistant).collect();
+        assert_eq!(read, written);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_usage_of_a_record_holds_the_reasoning_tokens_only_when_the_server_reported_them() {
         let root = std::env::temp_dir().join(format!("crewhand-usage-{}", uuid::Uuid::new_v4().simple()));
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
-        let parts = json!([{"type": "text", "text": "ok"}]);
+        let answer = Answer { text: "ok".into(), ..Answer::default() };
         for reasoning in [Some(30), Some(0), None] {
-            let usage = crate::llm::Usage { input: 5, output: 40, cached: 2, reasoning };
-            s.assistant(1, 1, &parts, &crate::llm::Reply { usage, ..Default::default() });
+            let usage = Usage { input: 5, output: 40, cached: 2, reasoning };
+            s.assistant(1, 1, &answer, &Reply { usage, ..Default::default() });
         }
         let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
         let usages: Vec<Value> =
@@ -392,24 +445,26 @@ mod tests {
         let task = s.user_message("task", Source::User);
         s.step_start(1, 1);
         s.request_header(json!({"model": "m"}), &[], 1000);
-        let reply = crate::llm::Reply { reasoning: "plan".into(), reasoning_field: "reasoning_content".into(), ..Default::default() };
-        let parts = json!([{"type": "reasoning", "text": "plan"}, {"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
-        s.assistant(1, 1, &parts, &reply);
+        let reply = Reply { reasoning: "plan".into(), reasoning_form: Some(ReasoningForm::ReasoningContent), ..Default::default() };
+        let call = Call { id: "c1".into(), name: "read".into(), arguments: "{}".into() };
+        s.assistant(1, 1, &Answer { reasoning: Reasoning::of("plan", reply.reasoning_form), calls: vec![call], ..Answer::default() }, &reply);
         s.tool_call(1, 1, "c1", "read", "{\"file_path\": \"a");
         let long = s.tool_result(1, 1, "c1", "long", false, None);
-        s.tool_result_pruned(long, &json!("c1"), "short");
+        s.tool_result_pruned(long, "c1", "short");
         s.step_end(1, 1);
         s.todo_write(&json!([]));
         s.agent_cwd(Path::new("/w/sub"));
         s.subagent_catalog("u1", "res-a", "find", "start_researcher", Path::new("/w"));
         s.compaction_start("k", 1);
-        s.compaction_summary("k", "sum", &crate::llm::Usage::default(), &[long], "CHECKPOINT");
+        s.compaction_summary("k", "sum", &Usage::default(), &[long], "CHECKPOINT");
         s.compaction_end("k", 1, false);
         let after = s.user_message("again", Source::RuntimeContext);
         s.turn_end(1, json!({"kind": "completed"}));
         let (_, replay) = Session::open(&root, &s.id).unwrap();
-        let shown: Vec<(&str, String)> = replay.history.iter().map(|h| (h.message["role"].as_str().unwrap(), h.message["content"].to_string())).collect();
-        assert_eq!(shown, [("user", "\"CHECKPOINT\"".to_string()), ("tool", "\"short\"".to_string()), ("user", "\"again\"".to_string())]);
+        let shown: Vec<(String, String)> =
+            replay.history.iter().map(|h| (h.message.json()["role"].as_str().unwrap().to_string(), h.message.json()["content"].to_string())).collect();
+        let expected = [("user", "\"CHECKPOINT\""), ("tool", "\"short\""), ("user", "\"again\"")].map(|(role, content)| (role.to_string(), content.to_string()));
+        assert_eq!(shown, expected);
         assert!(task < long && long < after);
         assert_eq!(replay.cwd.as_deref(), Some("/w/sub"));
         assert_eq!(replay.helpers[0]["tool"], "start_researcher");
@@ -435,12 +490,13 @@ mod tests {
             r#"{"type":"assistant/mess"#,
         ];
         let replay = Replay::of(&lines.join("\n"));
-        let roles: Vec<&str> = replay.history.iter().map(|h| h.message["role"].as_str().unwrap()).collect();
+        let messages: Vec<Value> = replay.history.iter().map(|h| h.message.json()).collect();
+        let roles: Vec<&str> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
         assert_eq!(roles, ["user", "user", "assistant", "tool"]);
-        assert_eq!(replay.history[1].message["content"], "summary");
-        assert_eq!(replay.history[2].message["reasoning"], "plan", "the reasoning goes back in its field");
-        assert_eq!(replay.history[3].message["tool_call_id"], "c1");
-        assert_eq!(replay.history[3].message["content"], "short", "the pruned result");
+        assert_eq!(messages[1]["content"], "summary");
+        assert_eq!(messages[2]["reasoning"], "plan", "the reasoning goes back in its field");
+        assert_eq!(messages[3]["tool_call_id"], "c1");
+        assert_eq!(messages[3]["content"], "short", "the pruned result");
         assert_eq!(replay.helpers[0]["name"], "res-a");
         assert_eq!(replay.next_seq, 10);
         assert_eq!(replay.last_prompt, 10);
