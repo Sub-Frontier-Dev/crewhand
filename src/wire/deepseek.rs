@@ -7,8 +7,8 @@
 //! `completion_tokens_details.reasoning_tokens`.
 //!
 //! The server takes `store: false`, and an earlier answer with `reasoning_content` beside its tool
-//! calls. `reasoning_effort` takes low, high and max in the configs that run it, so the other levels
-//! map to the next higher of these words. The reasoning of an earlier answer goes back
+//! calls. `reasoning_effort` takes low, high and max in the configs that run it. So the level
+//! medium sends high, and xhigh sends max. The reasoning of an earlier answer goes back
 //! in the field that the answer came in, and in `reasoning_content` when it marked none: this
 //! fallback rests on the configs that run these models, not on a refusal of the server.
 

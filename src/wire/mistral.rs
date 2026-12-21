@@ -9,7 +9,7 @@
 //! reasons better, and an answer with only a thinking part beside its tool calls is taken.
 //!
 //! `reasoning_effort` takes only low, high and max, and the server refuses medium, xhigh and none
-//! with 422, so the other levels map to the next higher word that it takes.
+//! with 422. So the level medium sends low, and xhigh sends max.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,7 @@ use super::{Collector, Lenient, ReasoningForm};
 pub(super) const FAMILY: Family = Family {
     history: History::Only(ReasoningForm::Thinking),
     store: Store::Refused,
-    efforts: Some(&[("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+    efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
 };
 
 /// A part of the content of a message, as a server sends it.
@@ -240,7 +240,7 @@ mod tests {
         };
         assert_eq!(
             ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(level, &Model::default())),
-            [Some(json!("low")), Some(json!("high")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None]
+            [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None]
         );
         let own = Model { efforts: Some([("medium".to_string(), Some("high".to_string()))].into_iter().collect()), ..Model::default() };
         assert_eq!((effort("medium", &own), effort("max", &own)), (Some(json!("high")), None), "the table of the model wins over that of the family");

@@ -6,8 +6,7 @@
 //!
 //! The server takes `store: false`. It refuses `reasoning_effort: none` with 400, because these
 //! models always reason, so the table of effort words holds no level that sends none.
-//! `reasoning_effort` takes low, medium, high and max, so xhigh maps to the next higher word that it
-//! takes, max. The reasoning of an earlier answer goes back in the form that the answer marked, and
+//! `reasoning_effort` takes low, medium, high and max. So the level xhigh sends max. The reasoning of an earlier answer goes back in the form that the answer marked, and
 //! in `reasoning_content` when it marked none. The table and the form rest on the configs that run
 //! these models, not on a refusal of the server.
 
