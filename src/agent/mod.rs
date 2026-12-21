@@ -13,12 +13,13 @@ use tokio::sync::mpsc;
 use crate::compact;
 use crate::config::{Choice, Config};
 use crate::hooks::{self, AgentFacts, Answer, Extension, Facts, Hooks};
-use crate::llm::{self, Call, Reply, Totals};
+use crate::llm::{self, Totals};
 use crate::prompts::{Prompts, Text};
 use crate::repeat;
 use crate::session::{Held, Session, Source};
 use crate::tools::kind::{Access, Builtin, Tool, fix_names};
 use crate::tools::{self, Skill, bash, mcp};
+use crate::wire::{self, Call, Message, Reply};
 
 mod dispatch;
 pub mod gate;
@@ -89,7 +90,7 @@ pub struct Agent {
     notices: mpsc::UnboundedReceiver<String>,
     pending: Vec<String>,
     /// Messages with an image, from read_image, for after the tool results of a step.
-    images: Vec<Value>,
+    images: Vec<Message>,
     helpers: Vec<HelperHandle>,
     rank: gate::Rank,
     last_prompt: u64,
@@ -232,7 +233,7 @@ impl Agent {
             self.repeats.reset();
         }
         let seq = self.session.user_message(&text, source);
-        self.history.push(Held { seq, message: json!({"role": "user", "content": text}) });
+        self.history.push(Held { seq, message: Message::user(text) });
     }
 
     pub fn open(&mut self, task: String) {
@@ -367,9 +368,10 @@ impl Agent {
                 let config = json!({"provider": endpoint.name, "model": self.choice.model, "reasoningEffort": self.choice.effort, "maxTokens": model.max_tokens});
                 self.session.request_header(config, &self.tools, model.context_window);
             }
-            let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
+            let mut messages = vec![Message::System(self.system_prompt())];
             messages.extend(self.history.iter().map(|h| h.message.clone()));
-            let body = llm::body(endpoint, &model, &self.choice, &messages, &self.request_tools(), None);
+            let tools = self.request_tools();
+            let body = wire::Request { endpoint, model: &model, choice: &self.choice, messages: &messages, tools: &tools, max_tokens: None }.body();
             drop(messages);
             self.sent_len = self.history.len();
             match llm::complete(&shared.client, &endpoint.with_session(&self.session.id), &body).await {
@@ -402,10 +404,10 @@ impl Agent {
             let reply = self.request().await?;
             self.last_prompt = reply.usage.prompt();
             let (parsed, sent) = self.parse_calls(&reply)?;
-            let (seq, parts) = self.record_reply(&reply, &sent);
-            // One function makes the message for the live history and for the replay.
-            let message = crate::session::assistant_message(&parts, &reply.reasoning_field);
-            self.history.push(Held { seq, message });
+            // The session records the answer that the history holds, and a replay reads it back.
+            let answer = wire::Answer::of(&reply, &sent);
+            let seq = self.session.assistant(self.turn, self.step, &answer, &reply);
+            self.history.push(Held { seq, message: Message::Assistant(answer) });
             if reply.calls.is_empty() {
                 self.session.step_end(self.turn, self.step);
                 match self.wait_for_helpers().await {
@@ -546,28 +548,12 @@ impl Agent {
                 None => text,
             };
             let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error, changed.as_ref());
-            self.history.push(Held { seq, message: json!({"role": "tool", "tool_call_id": call.id, "content": text}) });
+            self.history.push(Held { seq, message: Message::Tool { call_id: call.id.clone(), text } });
             // The note of the repeat guard comes as a message after the results of this step.
             if let Some(note) = notes[at].take() {
                 self.pending.push(note);
             }
         }
-    }
-
-    fn record_reply(&mut self, reply: &Reply, sent: &[String]) -> (u64, Value) {
-        let mut parts = Vec::new();
-        if !reply.reasoning.is_empty() {
-            parts.push(json!({"type": "reasoning", "text": reply.reasoning}));
-        }
-        if !reply.text.is_empty() {
-            parts.push(json!({"type": "text", "text": reply.text}));
-        }
-        for (call, arguments) in reply.calls.iter().zip(sent) {
-            parts.push(json!({"type": "tool-call", "id": call.id, "name": call.name, "arguments": arguments}));
-        }
-        let parts = Value::Array(parts);
-        let seq = self.session.assistant(self.turn, self.step, &parts, reply);
-        (seq, parts)
     }
 
     /// The kind of an offered tool, the note of the repeat guard, and the arguments with their

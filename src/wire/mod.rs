@@ -1,0 +1,222 @@
+//! The wire formats of the model servers. This module owns what a request body and an answer of a
+//! server hold, and it is the only one that knows a family of servers. The agent loop, the
+//! compaction and the session work with the generic form of this module: [`Message`], [`Answer`]
+//! and [`Reply`]. A family maps that form to the JSON of its server and back. `llm.rs` sends the
+//! body and gives each chunk of the answer to a [`Collector`].
+//!
+//! - `openai.rs`: the chat completions API, the default. Its request body, its messages and its chunks.
+//! - `mistral.rs`: the content parts of Mistral, with the reasoning in parts of type `thinking`.
+
+mod mistral;
+mod openai;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+
+use crate::config::{Choice, Endpoint, Model};
+
+pub use openai::Chunk;
+
+/// One message of a conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    System(String),
+    /// A message in the user role. Each image is a data URL, and it follows the text.
+    User {
+        text: String,
+        images: Vec<String>,
+    },
+    Assistant(Answer),
+    Tool {
+        call_id: String,
+        text: String,
+    },
+}
+
+impl Message {
+    pub fn user(text: impl Into<String>) -> Message {
+        Message::User { text: text.into(), images: Vec::new() }
+    }
+
+    /// The message as the default format sends it, with its reasoning in the form that its server
+    /// used. The compaction measures this text.
+    pub fn json(&self) -> Value {
+        openai::recorded(self)
+    }
+}
+
+/// An answer of the model, as it goes back to the server in later requests.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    pub reasoning: Option<Reasoning>,
+    pub calls: Vec<Call>,
+}
+
+impl Answer {
+    /// The answer of `reply`, with the calls and the arguments that go back to the server.
+    pub fn of(reply: &Reply, arguments: &[String]) -> Answer {
+        let calls = reply.calls.iter().zip(arguments).map(|(call, arguments)| Call { arguments: arguments.clone(), ..call.clone() }).collect();
+        Answer { text: reply.text.clone(), reasoning: Reasoning::of(&reply.reasoning, reply.reasoning_form), calls }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reasoning {
+    pub text: String,
+    /// The form that the server used. It goes back in the same form, unless the model says otherwise.
+    pub form: ReasoningForm,
+}
+
+impl Reasoning {
+    /// The reasoning of a text, or none for an empty one. A form that is not known is the default.
+    pub fn of(text: &str, form: Option<ReasoningForm>) -> Option<Reasoning> {
+        (!text.is_empty()).then(|| Reasoning { text: text.to_string(), form: form.unwrap_or_default() })
+    }
+}
+
+/// Where the reasoning of a message is: a field of the message, or the thinking parts of its content.
+/// The words are those of the setting `reasoning_field` and of the field `reasoningField` of a
+/// session record.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningForm {
+    #[default]
+    ReasoningContent,
+    Reasoning,
+    ReasoningText,
+    /// Parts of type `thinking` at the start of the content, the form of Mistral.
+    Thinking,
+}
+
+impl ReasoningForm {
+    /// The form that a word names, or none for an empty or unknown word.
+    pub fn parse(word: &str) -> Option<ReasoningForm> {
+        // An empty word names no form, as in the record of an answer without reasoning.
+        ReasoningForm::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(word)).ok()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Call {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Usage {
+    /// Prompt tokens that were not read from the cache.
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    /// The part of `output` that the server counts as reasoning. None when the server does not say.
+    pub reasoning: Option<u64>,
+}
+
+impl Usage {
+    /// All tokens of the prompt, the part of the context window that the request used.
+    pub fn prompt(&self) -> u64 {
+        self.input + self.cached
+    }
+}
+
+/// One answer of the server, read from its stream or from its whole body.
+#[derive(Clone, Debug, Default)]
+pub struct Reply {
+    pub reasoning: String,
+    /// The form that the server used for the reasoning. None when it used none.
+    pub reasoning_form: Option<ReasoningForm>,
+    pub text: String,
+    pub calls: Vec<Call>,
+    pub finish: String,
+    pub usage: Usage,
+}
+
+impl Reply {
+    pub fn cut_at_limit(&self) -> bool {
+        self.finish == "length"
+    }
+}
+
+/// What a request asks, before a format puts it into a body.
+pub struct Request<'a> {
+    pub endpoint: &'a Endpoint,
+    pub model: &'a Model,
+    pub choice: &'a Choice,
+    pub messages: &'a [Message],
+    pub tools: &'a [Value],
+    /// The most tokens of the answer, in place of the limit of the model.
+    pub max_tokens: Option<u64>,
+}
+
+impl Request<'_> {
+    pub fn body(&self) -> Value {
+        openai::body(self)
+    }
+}
+
+/// A body that asks for an answer without tool calls.
+pub fn without_tool_calls(body: &mut Value) {
+    body["tool_choice"] = json!("none");
+}
+
+/// The answer that the chunks of a stream make, one after the other.
+#[derive(Default)]
+pub struct Collector {
+    reply: Reply,
+}
+
+impl Collector {
+    pub fn add(&mut self, chunk: Chunk) {
+        chunk.read_into(self);
+    }
+
+    fn reasoning(&mut self, text: &str, form: ReasoningForm) {
+        self.reply.reasoning.push_str(text);
+        self.reply.reasoning_form.get_or_insert(form);
+    }
+
+    /// A part of the call at `index`. A server that gives no index sends each call whole.
+    fn call(&mut self, index: Option<usize>, id: Option<String>, name: Option<String>, arguments: Option<String>) {
+        let index = index.unwrap_or(self.reply.calls.len());
+        while self.reply.calls.len() <= index {
+            self.reply.calls.push(Call::default());
+        }
+        let slot = &mut self.reply.calls[index];
+        if let Some(id) = id {
+            slot.id = id;
+        }
+        slot.name.push_str(name.as_deref().unwrap_or_default());
+        slot.arguments.push_str(arguments.as_deref().unwrap_or_default());
+    }
+
+    pub fn finish(mut self) -> Reply {
+        self.reply.calls.retain(|c| !c.name.is_empty());
+        for (n, call) in self.reply.calls.iter_mut().enumerate() {
+            if call.id.is_empty() {
+                call.id = format!("call_{}_{n}", uuid::Uuid::new_v4().simple());
+            }
+        }
+        self.reply
+    }
+}
+
+/// A value of outside data that counts as missing when it has another shape than `T`. One odd
+/// field of a chunk or a record then loses only itself, not the rest.
+#[derive(Debug)]
+pub(crate) struct Lenient<T>(pub Option<T>);
+
+impl<T> Default for Lenient<T> {
+    fn default() -> Lenient<T> {
+        Lenient(None)
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Lenient<T>, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        // Another shape is a missing value, by the rule of this type.
+        Ok(Lenient(T::deserialize(value).ok()))
+    }
+}

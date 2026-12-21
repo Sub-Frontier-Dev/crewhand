@@ -1,0 +1,232 @@
+use super::*;
+use crate::config::{Choice, Endpoint, ThinkingBudget};
+use crate::wire::{Call, Reasoning, Reply};
+
+fn read(chunks: &[Value]) -> Reply {
+    let mut collector = Collector::default();
+    for chunk in chunks {
+        collector.add(serde_json::from_value(chunk.clone()).unwrap());
+    }
+    collector.finish()
+}
+
+fn call(id: &str, arguments: &str) -> Call {
+    Call { id: id.into(), name: "read".into(), arguments: arguments.into() }
+}
+
+fn answer(text: &str, reasoning: Option<(&str, ReasoningForm)>, calls: Vec<Call>) -> Message {
+    let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form });
+    Message::Assistant(Answer { text: text.into(), reasoning, calls })
+}
+
+fn tool(id: &str, text: &str) -> Message {
+    Message::Tool { call_id: id.into(), text: text.into() }
+}
+
+fn body_of(endpoint: &Endpoint, model: &Model, choice: &Choice, messages: &[Message], tools: &[Value], max_tokens: Option<u64>) -> Value {
+    Request { endpoint, model, choice, messages, tools, max_tokens }.body()
+}
+
+fn sent(model: &Model, history: &[Message]) -> Vec<Value> {
+    body_of(&Endpoint::default(), model, &Choice::default(), history, &[], None)["messages"].as_array().unwrap().clone()
+}
+
+const C1: &str = r#"{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}"#;
+
+fn c1() -> Value {
+    serde_json::from_str(C1).unwrap()
+}
+
+#[test]
+fn a_conversation_goes_to_the_server_in_the_openai_form() {
+    let history = [
+        Message::System("Be brief.".into()),
+        Message::user("Read a.txt."),
+        answer("", Some(("I read it.", ReasoningForm::ReasoningContent)), vec![call("c1", r#"{"file_path": "a.txt"}"#)]),
+        tool("c1", "1: hello"),
+        Message::User { text: "The image:".into(), images: vec!["data:image/png;base64,AAAA".into()] },
+        answer("It says hello.", Some(("Done.", ReasoningForm::Reasoning)), Vec::new()),
+    ];
+    let model = Model { max_tokens: Some(100), ..Model::default() };
+    let tools = [json!({"type": "function", "function": {"name": "read"}})];
+    let body = body_of(&Endpoint::default(), &model, &Choice { model: "m".into(), effort: Some("high".into()) }, &history, &tools, None);
+    let expected = json!({
+        "model": "m",
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "store": false,
+        "max_completion_tokens": 100,
+        "reasoning_effort": "high",
+        "tools": [{"type": "function", "function": {"name": "read"}}],
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Read a.txt."},
+            {"role": "assistant", "content": null, "reasoning_content": "I read it.",
+             "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"file_path\": \"a.txt\"}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "1: hello"},
+            {"role": "user", "content": [{"type": "text", "text": "The image:"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]},
+            {"role": "assistant", "content": "It says hello.", "reasoning": "Done."},
+        ],
+    });
+    assert_eq!(body, expected);
+
+    let reply = read(&[
+        json!({"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "I read"}}]}),
+        json!({"choices": [{"index": 0, "delta": {"reasoning_content": " it."}}]}),
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"file_path\""}}]}}]}),
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": ": \"a.txt\"}"}}]}}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 20}, "completion_tokens_details": {"reasoning_tokens": 4}}}),
+    ]);
+    assert_eq!(Message::Assistant(Answer::of(&reply, &[r#"{"file_path": "a.txt"}"#.into()])), history[2], "the stream gives the generic answer back");
+    assert_eq!((reply.finish.as_str(), reply.usage.input, reply.usage.cached, reply.usage.output, reply.usage.reasoning), ("tool_calls", 30, 20, 9, Some(4)));
+}
+
+#[test]
+fn a_stream_of_parts_gives_one_reply() {
+    let r = read(&[
+        json!({"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "think"}}]}),
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "bash", "arguments": "{\"comm"}}]}}]}),
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "and\": \"ls\"}"}}]}}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+               "usage": {"prompt_tokens": 100, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 40}}}),
+    ]);
+    assert_eq!(r.reasoning, "think");
+    assert_eq!(r.reasoning_form, Some(ReasoningForm::ReasoningContent));
+    assert_eq!(r.calls, vec![Call { id: "a".into(), name: "bash".into(), arguments: "{\"command\": \"ls\"}".into() }]);
+    assert_eq!((r.usage.input, r.usage.cached, r.usage.output, r.usage.prompt()), (60, 40, 7, 100));
+    assert_eq!(r.usage.reasoning, None, "a server that does not report the count leaves it unknown");
+}
+
+#[test]
+fn each_reasoning_field_and_each_name_of_the_cached_tokens_is_read() {
+    for (field, form) in [("reasoning_content", ReasoningForm::ReasoningContent), ("reasoning", ReasoningForm::Reasoning), ("reasoning_text", ReasoningForm::ReasoningText)] {
+        let r = read(&[json!({"choices": [{"delta": {field: "why"}}]}), json!({"choices": [{"delta": {"content": "yes"}, "finish_reason": "stop"}]})]);
+        assert_eq!((r.reasoning.as_str(), r.reasoning_form, r.text.as_str()), ("why", Some(form), "yes"), "{field}");
+    }
+    let first = read(&[json!({"choices": [{"delta": {"reasoning": "a", "reasoning_content": "b"}}]}), json!({"choices": [{"delta": {"reasoning": "c"}}]})]);
+    assert_eq!((first.reasoning.as_str(), first.reasoning_form), ("bc", Some(ReasoningForm::ReasoningContent)), "one field of a chunk, and the first form stays");
+    let cached = |usage: Value| read(&[json!({"usage": usage})]).usage.cached;
+    assert_eq!(cached(json!({"prompt_tokens": 9, "prompt_cache_hit_tokens": 4})), 4);
+    assert_eq!(cached(json!({"prompt_tokens": 9, "cached_tokens": 3})), 3);
+    assert_eq!(cached(json!({"prompt_tokens": 9, "prompt_tokens_details": {"cached_tokens": 2}, "cached_tokens": 3})), 2, "the details come first");
+}
+
+#[test]
+fn one_odd_field_of_a_chunk_loses_only_itself() {
+    let r = read(&[
+        json!({"choices": [{"delta": {"content": 5, "reasoning_content": "why", "tool_calls": [7, {"function": {"name": "read", "arguments": {"a": 1}}}]}}]}),
+        json!({"choices": [{"delta": {"content": "yes"}, "finish_reason": null}], "usage": {"prompt_tokens": 10.5, "completion_tokens": 3, "prompt_tokens_details": null}}),
+        json!({"choices": "none"}),
+        json!({"choices": [{"delta": "x", "message": {"content": "!"}, "finish_reason": "stop"}]}),
+    ]);
+    assert_eq!((r.text.as_str(), r.reasoning.as_str(), r.finish.as_str()), ("yes!", "why", "stop"));
+    assert_eq!((r.usage.input, r.usage.output), (0, 3), "a count that is no whole number is none");
+    assert_eq!(r.calls.len(), 1, "a call that is not an object holds its place, and the next keeps its name");
+    assert_eq!((r.calls[0].name.as_str(), r.calls[0].arguments.as_str()), ("read", ""));
+    let error: Chunk = serde_json::from_value(json!({"error": {"message": "oops"}})).unwrap();
+    assert_eq!(error.error(), Some(json!({"message": "oops"})));
+    let text: Chunk = serde_json::from_value(json!({"error": "oops"})).unwrap();
+    assert_eq!(text.error(), None, "only an object is an error");
+}
+
+#[test]
+fn the_reasoning_tokens_of_the_usage_are_read_when_the_server_reports_them() {
+    let usage = |raw: Value| serde_json::from_value::<RawUsage>(raw).unwrap().generic().reasoning;
+    assert_eq!(usage(json!({"prompt_tokens": 9, "completion_tokens": 50, "completion_tokens_details": {"reasoning_tokens": 36}})), Some(36));
+    assert_eq!(usage(json!({"completion_tokens": 50, "completion_tokens_details": {"reasoning_tokens": 0}})), Some(0), "a reported zero is a count");
+    assert_eq!(usage(json!({"completion_tokens": 50, "completion_tokens_details": {"accepted_prediction_tokens": 3}})), None);
+    assert_eq!(usage(json!({"completion_tokens": 50})), None);
+    assert_eq!(usage(json!({"completion_tokens": 10, "completion_tokens_details": {"reasoning_tokens": 40}})), Some(10), "never more than the output");
+}
+
+#[test]
+fn a_model_that_drops_its_reasoning_gets_a_history_without_it() {
+    let history = [
+        Message::user("go"),
+        answer("", Some(("think a", ReasoningForm::ReasoningContent)), vec![call("c1", "{}")]),
+        tool("c1", "ok"),
+        answer("done", Some(("think b", ReasoningForm::Reasoning)), Vec::new()),
+        answer("x", Some(("think c", ReasoningForm::ReasoningText)), Vec::new()),
+    ];
+    let recorded = [
+        json!({"role": "user", "content": "go"}),
+        json!({"role": "assistant", "content": null, "reasoning_content": "think a", "tool_calls": [c1()]}),
+        json!({"role": "tool", "tool_call_id": "c1", "content": "ok"}),
+        json!({"role": "assistant", "content": "done", "reasoning": "think b"}),
+        json!({"role": "assistant", "content": "x", "reasoning_text": "think c"}),
+    ];
+    assert_eq!(sent(&Model::default(), &history), recorded.to_vec(), "the default keeps each reasoning field");
+    assert_eq!(history.iter().map(Message::json).collect::<Vec<_>>(), recorded.to_vec(), "the recorded form is the form of the default");
+    let sent = sent(&Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() }, &history);
+    assert_eq!(sent[1], json!({"role": "assistant", "content": null, "tool_calls": [c1()]}));
+    assert_eq!(sent[3], json!({"role": "assistant", "content": "done"}));
+    assert_eq!(sent[4], json!({"role": "assistant", "content": "x"}));
+    assert_eq!((&sent[0], &sent[2]), (&recorded[0], &recorded[2]), "other messages stay as they are");
+}
+
+#[test]
+fn a_model_can_name_the_field_that_its_reasoning_goes_back_in() {
+    let history = [
+        Message::user("go"),
+        answer("", Some(("think a", ReasoningForm::Reasoning)), vec![call("c1", "{}")]),
+        tool("c1", "ok"),
+        answer("done", Some(("think b", ReasoningForm::ReasoningContent)), Vec::new()),
+        answer("plain", None, Vec::new()),
+    ];
+    let model = Model { reasoning_field: Some(ReasoningForm::ReasoningContent), ..Model::default() };
+    let named = sent(&model, &history);
+    assert_eq!(named[1], json!({"role": "assistant", "content": null, "reasoning_content": "think a", "tool_calls": [c1()]}));
+    assert_eq!(named[3], json!({"role": "assistant", "content": "done", "reasoning_content": "think b"}), "a reasoning in the named field stays");
+    assert_eq!(named[4], json!({"role": "assistant", "content": "plain"}), "an answer without reasoning gets no field");
+    let dropped = sent(&Model { reasoning_history: ReasoningHistory::Drop, ..model }, &history);
+    assert!(dropped.iter().all(|m| m.get("reasoning_content").is_none() && m.get("reasoning").is_none()), "drop wins");
+}
+
+#[test]
+fn an_answer_of_thoughts_alone_has_an_empty_text() {
+    let thought = answer("", Some(("PLAN-1", ReasoningForm::Reasoning)), Vec::new());
+    assert_eq!(thought.json(), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
+    assert_eq!(answer("", None, Vec::new()).json(), json!({"role": "assistant", "content": ""}));
+    assert_eq!(answer("", Some(("PLAN-1", ReasoningForm::Reasoning)), vec![call("c1", "{}")]).json()["content"], Value::Null);
+    let empty = answer("", Some(("", ReasoningForm::Reasoning)), Vec::new());
+    assert_eq!(empty.json(), json!({"role": "assistant", "content": ""}), "an empty reasoning has no field");
+}
+
+#[test]
+fn the_effort_word_comes_from_the_table_of_the_model() {
+    let table = [("high".to_string(), Some("high".to_string())), ("off".to_string(), None)].into_iter().collect();
+    let model = Model { id: "m".into(), context_window: 1000, max_tokens: Some(8000), efforts: Some(table), ..Model::default() };
+    let endpoint = Endpoint {
+        thinking_budget: Some(ThinkingBudget { field: "thinking_token_budget".into(), by_effort: [("high".to_string(), 20000)].into_iter().collect() }),
+        ..Endpoint::default()
+    };
+    let b = body_of(&endpoint, &model, &Choice { model: "m".into(), effort: Some("high".into()) }, &[], &[], None);
+    assert_eq!(b["reasoning_effort"], "high");
+    assert_eq!(b["max_completion_tokens"], 8000);
+    assert_eq!(b["store"], false);
+    assert_eq!(b["thinking_token_budget"], 8000 - 1024, "a budget stays below max_tokens");
+    let off = body_of(&endpoint, &model, &Choice { model: "m".into(), effort: Some("off".into()) }, &[], &[], None);
+    assert!(off.get("reasoning_effort").is_none());
+    let free = body_of(&Endpoint::default(), &Model::default(), &Choice { model: "x".into(), effort: Some("max".into()) }, &[], &[], None);
+    assert_eq!(free["reasoning_effort"], "max", "a model without a table gets the level as it is");
+    let extra = Endpoint { extra_body: json!({"top_k": 20, "store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
+    let b = body_of(&extra, &Model::default(), &Choice::default(), &[], &[], None);
+    assert_eq!((b["top_k"].clone(), b["store"].clone()), (json!(20), json!(true)), "the extra fields go last and win");
+}
+
+#[test]
+fn a_server_that_refuses_the_store_field_gets_none() {
+    let strict = Endpoint { send_store: false, ..Endpoint::default() };
+    let b = body_of(&strict, &Model::default(), &Choice { model: "m".into(), effort: Some("high".into()) }, &[Message::user("hi")], &[json!({"type": "function"})], Some(100));
+    assert!(b.get("store").is_none());
+    assert_eq!(
+        (b["model"].clone(), b["stream"].clone(), b["max_completion_tokens"].clone(), b["reasoning_effort"].clone()),
+        (json!("m"), json!(true), json!(100), json!("high")),
+        "the other fields stay"
+    );
+    let named = Endpoint { send_store: false, extra_body: json!({"store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
+    assert_eq!(body_of(&named, &Model::default(), &Choice::default(), &[], &[], None)["store"], true, "a field of extra_body goes as it is");
+    let from_yaml: Endpoint = serde_norway::from_str("base_url: http://x/v1\nsend_store: false\n").unwrap();
+    assert!(!from_yaml.send_store && Endpoint::default().send_store);
+}

@@ -36,7 +36,8 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs` and `prompt.rs` |
 | A point where other code can act on the loop | `src/hooks/mod.rs`. Command hooks and command tools in `hooks/command.rs`, the built-in notes in `hooks/notes.rs`. |
 | A built-in tool: name, access, schema | the table in `src/tools/kind.rs`. No other place matches a tool name. Its code goes into `src/tools`. |
-| The request body and the stream of the model API | `src/llm.rs` |
+| The connection to the model server: the request, the stream, the retries | `src/llm.rs` |
+| What a request body and an answer hold for each family of servers, and the generic form of a message | `src/wire`: the generic form in `mod.rs`, one file for each family |
 | The session file: each record kind, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
 | Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
 

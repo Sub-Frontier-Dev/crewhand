@@ -1,12 +1,13 @@
 //! Compaction of the history of an agent. Long tool results are cut to their head and tail. If
 //! that is not enough, a summary replaces the older messages. The texts come from `prompts/`.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::config::{Choice, Endpoint, Model as Entry};
 use crate::llm;
 use crate::prompts::{Prompts, Text};
 use crate::session::{Held, Session};
+use crate::wire::{self, Message, Reply};
 
 /// The longest tool result that stays whole, and the parts of a longer one that stay.
 pub const PRUNE_ABOVE: usize = 8192;
@@ -52,7 +53,7 @@ pub fn spec(window: u64, reserved: u64, headroom: u64) -> Spec {
 
 /// A rough count of tokens: four characters each.
 pub fn estimate(messages: &[Held]) -> u64 {
-    messages.iter().map(|h| h.message.to_string().len() as u64 / 4).sum()
+    messages.iter().map(|h| h.message.json().to_string().len() as u64 / 4).sum()
 }
 
 /// The first message that stays: the newest messages up to `retain` tokens, starting at a user or
@@ -69,7 +70,7 @@ pub fn first_kept(history: &[Held], retain: u64) -> usize {
         sum += size;
         at -= 1;
     }
-    while at < history.len() && history[at].message["role"] == "tool" {
+    while at < history.len() && tool_text(&history[at].message).is_some() {
         at += 1;
     }
     at
@@ -116,7 +117,7 @@ pub fn repeated_read(history: &[Held], text: &str) -> Option<String> {
     if text.len() < LEAST_REPEAT_CHARS {
         return None;
     }
-    let results = || history.iter().filter(|held| held.message["role"] == "tool").map(|held| text_of(&held.message));
+    let results = || history.iter().filter_map(|held| tool_text(&held.message));
     let note = format!(
         "[You read exactly these lines before, and the files have not changed since. That answer is still in this conversation, {} characters long. Send this call again only if you need the text a second time.]",
         text.chars().count()
@@ -124,8 +125,12 @@ pub fn repeated_read(history: &[Held], text: &str) -> Option<String> {
     (results().any(|old| old == text) && !results().any(|old| old == note)).then_some(note)
 }
 
-pub fn text_of(message: &Value) -> &str {
-    message["content"].as_str().unwrap_or("")
+/// The text of a tool result, or none for another message.
+fn tool_text(message: &Message) -> Option<&str> {
+    match message {
+        Message::Tool { text, .. } => Some(text),
+        Message::System(_) | Message::User { .. } | Message::Assistant(_) => None,
+    }
 }
 
 pub struct History<'a> {
@@ -179,23 +184,19 @@ pub enum Outcome {
 
 fn prune_from(h: &mut History<'_>, from: usize) {
     let mut saved = 0u64;
-    for at in from..h.messages.len() {
-        if h.messages[at].message["role"] != "tool" {
-            continue;
-        }
-        let Some(short) = prune(text_of(&h.messages[at].message)) else { continue };
-        saved += (text_of(&h.messages[at].message).len() - short.len()) as u64 / 4;
-        let old = h.messages[at].seq;
-        let call = h.messages[at].message["tool_call_id"].clone();
-        h.session.tool_result_pruned(old, &call, &short);
-        h.messages[at].message["content"] = Value::String(short);
+    for held in h.messages.iter_mut().skip(from) {
+        let Message::Tool { call_id, text } = &mut held.message else { continue };
+        let Some(short) = prune(text) else { continue };
+        saved += (text.len() - short.len()) as u64 / 4;
+        h.session.tool_result_pruned(held.seq, call_id, &short);
+        *text = short;
     }
     *h.last_prompt = h.last_prompt.saturating_sub(saved);
 }
 
 fn prunable(messages: &[Held]) -> u64 {
-    let saving = |held: &Held| prune(text_of(&held.message)).map(|short| (text_of(&held.message).len() - short.len()) as u64 / 4);
-    messages.iter().filter(|held| held.message["role"] == "tool").filter_map(saving).sum()
+    let saving = |text: &str| prune(text).map(|short| (text.len() - short.len()) as u64 / 4);
+    messages.iter().filter_map(|held| tool_text(&held.message)).filter_map(saving).sum()
 }
 
 /// Prunes the long tool results if that is enough, and gives the first message that stays after a
@@ -222,14 +223,14 @@ pub fn prune_or_cut(h: &mut History<'_>, spec: &Spec, measure: u64, force: bool)
 pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, system: String, tools: Vec<Value>, instructions: Option<String>) -> anyhow::Result<Outcome> {
     let id = uuid::Uuid::new_v4().to_string();
     h.session.compaction_start(&id, h.turn);
-    let mut messages = vec![json!({"role": "system", "content": system})];
+    let mut messages = vec![Message::System(system)];
     messages.extend(h.messages[..cut].iter().map(|held| held.message.clone()));
     let request = m.prompts.get(Text::CompactionRequest);
     let request = match instructions {
         Some(more) => format!("{request}\n\n{more}"),
         None => request.to_string(),
     };
-    messages.push(json!({"role": "user", "content": request}));
+    messages.push(Message::user(request));
     let reply = summarize(&m, &messages, &tools, h.usage).await?;
     let summary = reply.text.trim().to_string();
     if summary.is_empty() || reply.cut_at_limit() {
@@ -242,7 +243,7 @@ pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, 
     let seq = h.session.compaction_summary(&id, &summary, &reply.usage, &kept, &checkpoint);
     h.session.compaction_end(&id, h.turn, false);
     let tail = h.messages.split_off(cut);
-    *h.messages = vec![Held { seq, message: json!({"role": "user", "content": checkpoint}) }];
+    *h.messages = vec![Held { seq, message: Message::user(checkpoint) }];
     h.messages.extend(tail);
     // The next request starts a new prompt with the checkpoint, so pruning the kept part costs
     // no cache.
@@ -255,14 +256,15 @@ pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, 
 /// Asks for the summary with the same tools, model setting and history as the requests of the
 /// agent, so that the server can use its prompt cache. A model that still calls a tool gets a
 /// second request that forbids tools.
-async fn summarize(m: &Model<'_>, messages: &[Value], tools: &[Value], usage: &mut llm::Totals) -> anyhow::Result<llm::Reply> {
-    let mut body = llm::body(m.endpoint, m.entry, m.choice, messages, tools, Some(m.policy.1));
+async fn summarize(m: &Model<'_>, messages: &[Message], tools: &[Value], usage: &mut llm::Totals) -> anyhow::Result<Reply> {
+    let request = wire::Request { endpoint: m.endpoint, model: m.entry, choice: m.choice, messages, tools, max_tokens: Some(m.policy.1) };
+    let mut body = request.body();
     let reply = llm::complete(m.client, m.endpoint, &body).await?;
     usage.add(&reply.usage);
     if reply.calls.is_empty() {
         return Ok(reply);
     }
-    body["tool_choice"] = json!("none");
+    wire::without_tool_calls(&mut body);
     let reply = llm::complete(m.client, m.endpoint, &body).await?;
     usage.add(&reply.usage);
     Ok(reply)
@@ -271,14 +273,13 @@ async fn summarize(m: &Model<'_>, messages: &[Value], tools: &[Value], usage: &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_read_of_text_that_the_conversation_holds_gets_a_note_once() {
-        let tool = |seq: u64, text: &str| Held { seq, message: json!({"role": "tool", "tool_call_id": format!("c{seq}"), "content": text}) };
+        let tool = |seq: u64, text: &str| Held { seq, message: Message::Tool { call_id: format!("c{seq}"), text: text.into() } };
         let file = "1: line\n".repeat(200);
         let other = "1: other\n".repeat(200);
-        let mut history = vec![Held { seq: 1, message: json!({"role": "user", "content": file}) }, tool(2, &other)];
+        let mut history = vec![Held { seq: 1, message: Message::user(file.clone()) }, tool(2, &other)];
         assert_eq!(repeated_read(&history, &file), None, "only an answer of a tool counts");
         history.push(tool(3, &file));
         let note = repeated_read(&history, &file).unwrap();
@@ -309,8 +310,10 @@ mod tests {
 
     #[test]
     fn the_kept_part_starts_at_a_call_and_not_at_its_result() {
-        let held = |seq, role: &str, text: &str| Held { seq, message: json!({"role": role, "content": text}) };
-        let history = vec![held(1, "user", "task"), held(2, "assistant", &"a".repeat(400)), held(3, "tool", &"r".repeat(400)), held(4, "tool", "r")];
+        let held = |seq, message| Held { seq, message };
+        let tool = |text: &str| Message::Tool { call_id: "c1".into(), text: text.into() };
+        let answer = Message::Assistant(wire::Answer { text: "a".repeat(400), ..wire::Answer::default() });
+        let history = vec![held(1, Message::user("task")), held(2, answer), held(3, tool(&"r".repeat(400))), held(4, tool("r"))];
         assert_eq!(first_kept(&history, 10), 4, "nothing fits: no message stays");
         assert_eq!(first_kept(&history, 150), 4, "the results alone would lose their call");
         assert_eq!(first_kept(&history, estimate(&history[1..])), 1, "all but the task fit");

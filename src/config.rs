@@ -8,6 +8,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use crate::wire::ReasoningForm;
+
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 131_072;
 /// More requests at once than a worker with the default number of helpers sends, so that none waits.
 pub const DEFAULT_PARALLEL: usize = 16;
@@ -110,10 +112,10 @@ pub struct Model {
     pub images: bool,
     pub compaction: Option<Compaction>,
     pub reasoning_history: ReasoningHistory,
-    /// The field of a request that the reasoning of each earlier answer goes back in. Without
-    /// it, the field that the server used for it. A router can send the reasoning in a field that
-    /// the chat template of the model does not read.
-    pub reasoning_field: Option<String>,
+    /// The form that the reasoning of each earlier answer goes back in: a field, or thinking parts.
+    /// Without it, the form that the server used for it. A router can send the reasoning in a field
+    /// that the chat template of the model does not read.
+    pub reasoning_field: Option<ReasoningForm>,
     /// The name of the server of the model, one of `endpoints`. Empty: the main `endpoint`.
     pub endpoint: String,
 }
@@ -813,11 +815,6 @@ impl Config {
         }
         if let Some(name) = first_twice(self.endpoints.iter().map(|e| e.name.as_str())) {
             bail!("two servers of endpoints have the name {name}");
-        }
-        for model in &self.models {
-            if let Some(field) = model.reasoning_field.as_deref().filter(|f| !crate::llm::REASONING_FIELDS.contains(f) && *f != crate::llm::THINKING_PARTS) {
-                bail!("model {} has reasoning_field {field}, but it is one of {}, {}", model.id, crate::llm::REASONING_FIELDS.join(", "), crate::llm::THINKING_PARTS);
-            }
         }
         for model in self.models.iter().filter(|m| !m.endpoint.is_empty()) {
             if !self.endpoints.iter().any(|e| e.name == model.endpoint) {

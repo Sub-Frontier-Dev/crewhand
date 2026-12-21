@@ -309,7 +309,9 @@ fn a_server_can_get_the_session_of_each_request_in_a_header() {
 fn the_field_of_the_reasoning_is_one_that_a_server_reads() {
     let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n";
     let c = parse(&format!("{base}models: [{{id: m, reasoning_field: reasoning_content}}]\n")).unwrap();
-    assert_eq!(c.model("m").reasoning_field.as_deref(), Some("reasoning_content"));
+    assert_eq!(c.model("m").reasoning_field, Some(ReasoningForm::ReasoningContent));
+    let c = parse(&format!("{base}models: [{{id: m, reasoning_field: thinking}}]\n")).unwrap();
+    assert_eq!(c.model("m").reasoning_field, Some(ReasoningForm::Thinking));
     let error = format!("{:#}", parse(&format!("{base}models: [{{id: m, reasoning_field: thoughts}}]\n")).unwrap_err());
-    assert!(error.contains("reasoning_field thoughts"), "{error}");
+    assert!(error.contains("unknown variant `thoughts`") && error.contains("`reasoning_content`, `reasoning`, `reasoning_text`, `thinking`"), "{error}");
 }

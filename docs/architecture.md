@@ -16,7 +16,7 @@ crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
 
 1. Deliver waiting notices, such as the end of a background job or of a helper.
 2. Compact the history if it is too long (`compact.rs`). Cut long tool results if that is enough. Otherwise summarize the older messages, with a request that looks like the last one so that the server can use its prompt cache. The `before_compact` and `after_compact` hooks run around a summary.
-3. Send the request (`llm.rs`): the system prompt, the history and the tool schemas, streamed, with retries.
+3. Send the request (`llm.rs`): the system prompt, the history and the tool schemas, streamed, with retries. The wire format of the server (`wire/`) makes the body and reads the answer.
 4. Record the answer in the session (`session.rs`).
 5. Ask the `after_answer` hooks. An answer without calls ends the turn, unless a hook sends a message or helpers still run.
 6. For each tool call: the repeat guard (`repeat.rs`), the check of the arguments against the schema, the `before_tool` hooks, the tool, and the `after_tool` hooks. Calls that only read run at the same time. The results keep the order of the calls.
@@ -31,7 +31,8 @@ crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
 | `agent/` | The loop of one agent, its tool calls, its helpers and its system prompt. |
 | `hooks/` | The hook and extension traits, the hooks that run programs, and the built-in notes. |
 | `tools/` | The built-in tools. `kind.rs` is the one table of their names, access and schemas. |
-| `llm.rs` | The chat completions API: the request body and the stream. |
+| `llm.rs` | The connection to the model server: one streamed request, with retries. |
+| `wire/` | The wire formats. The agent, the compaction and the session use one generic form of a message and an answer. Each family of servers maps that form to its own request body and reads its own answers back into it. |
 | `session.rs` | The session file. See [sessions](sessions.md). |
 | `compact.rs` | Compaction of the history. |
 | `repeat.rs` | The guard against repeated identical calls. |

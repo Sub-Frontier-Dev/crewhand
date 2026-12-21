@@ -151,8 +151,8 @@ async fn a_malformed_call_is_a_tool_error_and_the_model_calls_again() {
     assert_eq!(sent["function"]["arguments"], "{}", "the broken arguments do not go back to the server");
     // A continued session, as a caller makes it after a malformed call, sends the same.
     let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
-    let again = replay.history.iter().find(|h| h.message["role"] == "assistant").unwrap();
-    assert_eq!(again.message["tool_calls"][0]["function"]["arguments"], "{}", "{}", again.message);
+    let again = replay.history.iter().map(|h| h.message.json()).find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(again["tool_calls"][0]["function"]["arguments"], "{}", "{again}");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -227,7 +227,7 @@ async fn compaction_prunes_long_results_then_summarizes() {
         "{first}"
     );
     let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
-    assert!(replay.history[0].message["content"].as_str().unwrap().starts_with(Text::CompactionPreamble.default_text()));
+    assert!(replay.history[0].message.json()["content"].as_str().unwrap().starts_with(Text::CompactionPreamble.default_text()));
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -373,7 +373,7 @@ async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
         if summarized {
             assert_eq!(summary, Some(bodies.len() - 1), "the summary comes after the answer, while the cache is warm");
             let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
-            assert!(replay.history[0].message["content"].as_str().unwrap().contains("SUMMARY-END"), "the next turn starts from the summary");
+            assert!(replay.history[0].message.json()["content"].as_str().unwrap().contains("SUMMARY-END"), "the next turn starts from the summary");
         }
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -471,7 +471,7 @@ async fn a_notice_names_the_folders_of_the_worker_as_its_commands_see_them() {
     ] {
         agent.notices_tx.send(sent).unwrap();
         agent.deliver();
-        let text = agent.history.last().unwrap().message["content"].as_str().unwrap().to_string();
+        let text = agent.history.last().unwrap().message.json()["content"].as_str().unwrap().to_string();
         assert!(text.ends_with(shown) && !text.contains(&own.display().to_string()), "{text}");
     }
     std::fs::remove_dir_all(root).unwrap();
@@ -590,8 +590,8 @@ async fn the_reasoning_of_an_answer_goes_back_with_it() {
     assert_eq!(answer["reasoning_content"], "PLAN-1", "{answer}");
     assert!(bodies[1].get("max_tokens").is_none() && bodies[1]["store"] == false);
     let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
-    let again = replay.history.iter().find(|h| h.message["role"] == "assistant").unwrap();
-    assert_eq!(again.message["reasoning_content"], "PLAN-1", "a continued session keeps it");
+    let again = replay.history.iter().map(|h| h.message.json()).find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(again["reasoning_content"], "PLAN-1", "a continued session keeps it");
     std::fs::remove_dir_all(root).unwrap();
 }
 
