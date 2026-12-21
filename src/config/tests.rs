@@ -332,3 +332,15 @@ fn an_endpoint_names_its_wire_format() {
     let error = format!("{:#}", parse("endpoint: {base_url: 'http://x/v1', wire: anthropic}\nagent: {model: m}\n").unwrap_err());
     assert!(error.contains("unknown variant `anthropic`"), "{error}");
 }
+
+#[test]
+fn each_wire_format_has_its_word() {
+    for (word, wire) in [("openai", Wire::OpenAi), ("mistral", Wire::Mistral), ("deepseek", Wire::DeepSeek), ("qwen", Wire::Qwen), ("glm", Wire::Glm)] {
+        let c = parse(&format!("endpoint: {{base_url: 'http://x/v1', wire: {word}}}\nagent: {{model: m}}\n")).unwrap();
+        assert_eq!(c.endpoint.wire, wire, "{word}");
+    }
+    for wrong in ["OpenAI", "deep-seek", "glm4", ""] {
+        let error = format!("{:#}", parse(&format!("endpoint: {{base_url: 'http://x/v1', wire: '{wrong}'}}\nagent: {{model: m}}\n")).unwrap_err());
+        assert!(error.contains("unknown variant"), "{wrong}: {error}");
+    }
+}

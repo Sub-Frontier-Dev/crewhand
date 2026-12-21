@@ -11,9 +11,15 @@
 //!   request body, its messages, its chunks, and the parameters of a family.
 //! - `mistral.rs`: the family of Mistral, and its content parts, with the reasoning in parts of
 //!   type `thinking`.
+//! - `deepseek.rs`, `qwen.rs`, `glm.rs`: the families of DeepSeek, Qwen and GLM.
 
+mod deepseek;
+mod glm;
 mod mistral;
 mod openai;
+mod qwen;
+#[cfg(test)]
+mod testing;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -33,6 +39,12 @@ pub enum Wire {
     OpenAi,
     /// The API of Mistral: no field `store`, and reasoning only as thinking parts.
     Mistral,
+    /// DeepSeek: the reasoning of earlier answers in `reasoning_content`.
+    DeepSeek,
+    /// The Qwen models.
+    Qwen,
+    /// The GLM models of Z.ai.
+    Glm,
 }
 
 impl Wire {
@@ -40,6 +52,9 @@ impl Wire {
         match self {
             Wire::OpenAi => &openai::FAMILY,
             Wire::Mistral => &mistral::FAMILY,
+            Wire::DeepSeek => &deepseek::FAMILY,
+            Wire::Qwen => &qwen::FAMILY,
+            Wire::Glm => &glm::FAMILY,
         }
     }
 

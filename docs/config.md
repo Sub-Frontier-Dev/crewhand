@@ -50,21 +50,24 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
 | `send_store` | the wire format decides | `true`: each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. Without it, each wire format but `mistral` sends the field. |
 | `session_header` | none | A header that carries the session id, for servers that route by session. Each agent sends its own. |
-| `wire` | `openai` | The wire format of the server: the form of each request body and answer. See below. |
+| `wire` | `openai` | The wire format of the server: `openai`, `mistral`, `deepseek`, `qwen` or `glm`. It decides the form of each request body. See below. |
 | `name` | `default` | The name of the server in the session records. |
 
 ### Wire formats
 
-The wire format is a setting of the endpoint, because the server software decides the form of a request, not the model. The same model can run on two servers with two forms.
+The wire format is a setting of the endpoint, because the server software decides the form of a request, not the model. The same model can run on two servers with two forms. Each format is the chat completions API with the values of one family of servers. So a server of a family needs no other setting for its form.
 
-| Value | For | What changes |
-|---|---|---|
-| `openai` | Most servers: vLLM, llama.cpp, SGLang, Ollama, LM Studio, OpenRouter and most cloud providers. | Nothing. The reasoning of an earlier answer goes back in the form that the server used for it, unless the model sets `reasoning_field`. |
-| `mistral` | The API of Mistral. | No request says `store`. The reasoning of each earlier answer goes back as a part of type `thinking` in the content of its message, whatever form it was recorded in. The server refuses a reasoning field such as `reasoning_content` and the field `store`, so a model of this endpoint can only set `reasoning_field` to `thinking`, and the endpoint cannot set `send_store` to `true`. The levels `low`, `high` and `max` send the effort word of the same name. |
+A format decides three things. The first is the form of the reasoning of an earlier answer that marked no form, such as an answer in an older session. The second is whether a request says `"store": false`. The third is the table of thinking levels to effort words.
 
-A setting of the endpoint or the model wins over what the wire format decides: `reasoning_field`, `reasoning_history`, `send_store`, `efforts`, `thinking_budget` and `extra_body`. A table of `efforts` replaces the table of the wire format. A level that the table does not hold sends no effort word.
+Each format reads the same answers. An answer marks the form of its reasoning: a field such as `reasoning_content` or `reasoning`, or parts of type `thinking`. The name of the field depends on the server that answers. The same model can use `reasoning_content` on one server and `reasoning` on another. Each format except `mistral` sends that reasoning back in the form that the answer marked.
 
-Both formats read the same answers. An answer that sends its reasoning in parts of type `thinking` marks that form, and with `openai` that reasoning goes back as parts too. So a Mistral server mostly works with `openai` and `send_store: false`. `mistral` also covers a history whose reasoning came in another form, such as a session that started on another server.
+- `openai`, the default, for most servers: vLLM, llama.cpp, SGLang, Ollama, LM Studio, OpenRouter and most cloud providers. Reasoning without a form goes back in `reasoning_content`. Each request says `"store": false`. Each thinking level goes as the effort word of the same name.
+- `mistral`, for the API of Mistral. The reasoning of each earlier answer goes back as a part of type `thinking` in the content of its message, whatever form it was recorded in. No request says `store`. The levels `low`, `high` and `max` send the word of the same name. The server refuses a reasoning field such as `reasoning_content` and the field `store`. So a model of this endpoint can only set `reasoning_field` to `thinking`, and the endpoint cannot set `send_store` to `true`.
+- `deepseek`, for DeepSeek, on its own API or on a gateway. Reasoning without a form goes back in `reasoning_content`. Each request says `"store": false`. The levels `low`, `high` and `max` send the word of the same name.
+- `qwen`, for the Qwen models. Reasoning without a form goes back in `reasoning_content`. Each request says `"store": false`. The levels `low` and `high` send the word of the same name, and `max` sends `xhigh`.
+- `glm`, for the GLM models. Reasoning without a form goes back in `reasoning_content`. Each request says `"store": false`. The levels `low`, `high` and `max` send the word of the same name. These models always reason, and the server refuses the effort word `none`. So no level sends it.
+
+A setting of the endpoint or the model wins over what the wire format decides: `reasoning_field`, `reasoning_history`, `send_store`, `efforts`, `thinking_budget` and `extra_body`. A `reasoning_field` also wins over the form that an answer marked. A table of `efforts` replaces the table of the wire format. A level that the table does not hold sends no effort word.
 
 ## endpoints
 
@@ -79,7 +82,7 @@ What crewhand knows about each model. A model that is not listed gets a window o
 | `id` | | The model name that the server knows. |
 | `context_window` | 131072 | The size of the context in tokens. Compaction and the context note use it. |
 | `max_tokens` | none | The most tokens of one answer. |
-| `efforts` | none | Maps a thinking level to the `reasoning_effort` word of the server. `null` sends no word. Without a map, the level is sent as it is. |
+| `efforts` | none | Maps a thinking level to the `reasoning_effort` word of the server. `null` sends no word. Without a map, the table of the wire format of the endpoint decides. `openai` has none and sends the level as it is. |
 | `images` | false | The model takes images, so the agent gets the tool `read_image`. |
 | `compaction.headroom_tokens` | an eighth of the window, from 6144 to 65536 | Tokens that stay free below the window, besides the answer. |
 | `compaction.summary_max_tokens` | 8192 | The most tokens of a summary. |
