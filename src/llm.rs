@@ -118,24 +118,71 @@ pub fn body(endpoint: &Endpoint, model: &Model, choice: &Choice, messages: &[Val
 /// prefers them.
 pub const REASONING_FIELDS: [&str; 3] = ["reasoning_content", "reasoning", "reasoning_text"];
 
-fn without_reasoning(message: &Value) -> Value {
-    let mut message = message.clone();
-    if message["role"] == "assistant"
-        && let Some(fields) = message.as_object_mut()
-    {
-        for field in REASONING_FIELDS {
-            fields.remove(field);
+/// The name, in place of a field, for a server that sends the reasoning as parts of type `thinking`
+/// in the content of a message, and that wants it back in the same place.
+pub const THINKING_PARTS: &str = "thinking";
+
+/// The reasoning of an assistant message, from its field or from the thinking parts of its content.
+fn reasoning_of(message: &Value) -> Option<String> {
+    if let Some(text) = REASONING_FIELDS.iter().find_map(|f| message[*f].as_str()) {
+        return Some(text.to_string());
+    }
+    let parts = message["content"].as_array()?;
+    let thinking: String =
+        parts.iter().filter(|p| p["type"] == "thinking").flat_map(|p| p["thinking"].as_array().into_iter().flatten()).filter_map(|t| t["text"].as_str()).collect();
+    (!thinking.is_empty()).then_some(thinking)
+}
+
+/// An assistant message with `reasoning` in the place that `field` names, and nowhere else.
+pub fn with_reasoning(message: &Value, reasoning: Option<&str>, field: &str) -> Value {
+    let mut out = message.clone();
+    let Some(fields) = out.as_object_mut().filter(|_| message["role"] == "assistant") else { return out };
+    for name in REASONING_FIELDS {
+        fields.remove(name);
+    }
+    let text: Option<String> = match &message["content"] {
+        Value::Array(parts) => Some(parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect()),
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    };
+    let has_calls = message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
+    let reasoning = reasoning.filter(|r| !r.is_empty());
+    match (reasoning, field == THINKING_PARTS) {
+        (Some(reasoning), true) => {
+            let mut parts = vec![json!({"type": "thinking", "thinking": [{"type": "text", "text": reasoning}]})];
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                parts.push(json!({"type": "text", "text": text}));
+            }
+            fields.insert("content".into(), Value::Array(parts));
+        }
+        (reasoning, _) => {
+            // Next to tool calls, an empty text is null, as most chat templates expect it.
+            let content = match text {
+                Some(text) if !(text.is_empty() && has_calls) => Value::String(text),
+                _ if has_calls => Value::Null,
+                _ => Value::String(String::new()),
+            };
+            fields.insert("content".into(), content);
+            if let Some(reasoning) = reasoning {
+                fields.insert(field.to_string(), Value::String(reasoning.to_string()));
+            }
         }
     }
-    message
+    out
+}
+
+fn without_reasoning(message: &Value) -> Value {
+    if message["role"] != "assistant" || reasoning_of(message).is_none() {
+        return message.clone();
+    }
+    with_reasoning(message, None, "")
 }
 
 fn reasoning_in(message: &Value, field: &str) -> Value {
-    let mut moved = without_reasoning(message);
-    if let Some(text) = REASONING_FIELDS.iter().find_map(|f| message.get(*f)).filter(|_| message["role"] == "assistant") {
-        moved[field] = text.clone();
+    match reasoning_of(message).filter(|_| message["role"] == "assistant") {
+        Some(reasoning) => with_reasoning(message, Some(&reasoning), field),
+        None => message.clone(),
     }
-    moved
 }
 
 fn usage_of(raw: &Value) -> Usage {
@@ -173,8 +220,17 @@ impl Collector {
         }
         // Some servers send the content as a list of parts, and the first words of the answer in one
         // chunk with the last part of the thinking.
-        for part in delta["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "text") {
-            self.reply.text.push_str(part["text"].as_str().unwrap_or_default());
+        for part in delta["content"].as_array().into_iter().flatten() {
+            if part["type"] == "text" {
+                self.reply.text.push_str(part["text"].as_str().unwrap_or_default());
+            } else if part["type"] == "thinking" {
+                for text in part["thinking"].as_array().into_iter().flatten().filter_map(|t| t["text"].as_str()) {
+                    self.reply.reasoning.push_str(text);
+                }
+                if self.reply.reasoning_field.is_empty() {
+                    self.reply.reasoning_field = THINKING_PARTS.to_string();
+                }
+            }
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             let index = call["index"].as_u64().map_or(self.reply.calls.len(), |i| i as usize);
@@ -513,6 +569,40 @@ mod tests {
         let mut odd = Collector::default();
         odd.add(&chunk(json!([{"type": "text"}, {"type": "image_url", "image_url": {"url": "u"}}, "bare"])));
         assert_eq!(odd.finish().text, "", "a part without text or of another type adds nothing");
+    }
+
+    #[test]
+    fn thinking_parts_are_the_reasoning_and_go_back_as_parts() {
+        let thinking = |text: &str| json!({"type": "thinking", "thinking": [{"type": "text", "text": text}]});
+        let chunk = |content: Value| json!({"choices": [{"index": 0, "delta": {"content": content}}]});
+        let mut c = Collector::default();
+        c.add(&chunk(json!([thinking("I check")])));
+        c.add(&chunk(json!([thinking(" the product."), {"type": "text", "text": "It is"}])));
+        c.add(&chunk(json!(" 391.")));
+        let reply = c.finish();
+        assert_eq!((reply.reasoning.as_str(), reply.text.as_str(), reply.reasoning_field.as_str()), ("I check the product.", "It is 391.", THINKING_PARTS));
+
+        let parts = json!({"role": "assistant", "content": [thinking("why"), {"type": "text", "text": "answer"}]});
+        let field = json!({"role": "assistant", "content": "answer", "reasoning_content": "why"});
+        let calls = json!({"role": "assistant", "content": null, "reasoning": "why", "tool_calls": [{"id": "c1"}]});
+        let user = json!({"role": "user", "content": [{"type": "text", "text": "hi"}]});
+        assert_eq!(with_reasoning(&field, Some("why"), THINKING_PARTS), parts, "a field moves into the content");
+        assert_eq!(with_reasoning(&parts, Some("why"), "reasoning_content"), field, "and parts move into a field");
+        assert_eq!(
+            with_reasoning(&calls, Some("why"), THINKING_PARTS),
+            json!({"role": "assistant", "content": [thinking("why")], "tool_calls": [{"id": "c1"}]}),
+            "thoughts beside a call have no text part"
+        );
+        assert_eq!(with_reasoning(&user, Some("why"), THINKING_PARTS), user, "only an assistant message has reasoning");
+
+        let history = [user.clone(), parts.clone(), calls.clone()];
+        let sent = |model: &Model| body(&Endpoint::default(), model, &Choice::default(), &history, &[], None)["messages"].as_array().unwrap().clone();
+        assert_eq!(sent(&Model::default()), history.to_vec(), "the default sends each message as the server gave it");
+        let dropped = sent(&Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() });
+        assert_eq!(dropped[1], json!({"role": "assistant", "content": "answer"}));
+        assert_eq!(dropped[2], json!({"role": "assistant", "content": null, "tool_calls": [{"id": "c1"}]}));
+        let as_parts = sent(&Model { reasoning_field: Some(THINKING_PARTS.into()), ..Model::default() });
+        assert_eq!((&as_parts[1], &as_parts[2]["content"]), (&parts, &json!([thinking("why")])), "a set field puts all reasoning into one form");
     }
 
     #[test]

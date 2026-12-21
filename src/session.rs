@@ -238,18 +238,13 @@ pub fn assistant_message(content: &Value, reasoning_field: &str) -> Value {
         .map(|p| json!({"id": p["id"], "type": "function", "function": {"name": p["name"], "arguments": p["arguments"]}}))
         .collect();
     let reasoning: String = parts.iter().filter(|p| p["type"] == "reasoning").filter_map(|p| p["text"].as_str()).collect();
-    // Next to tool calls, an empty text is null, as most chat templates expect it. Without a call it
-    // stays a text: strict servers refuse a message that has neither, such as an answer of thoughts
-    // alone, and then each later request of the session fails.
-    let content = if text.is_empty() && !calls.is_empty() { Value::Null } else { Value::String(text) };
-    let mut message = json!({"role": "assistant", "content": content});
-    if !reasoning.is_empty() {
-        message[if reasoning_field.is_empty() { "reasoning_content" } else { reasoning_field }] = Value::String(reasoning);
-    }
+    // Without a call, an empty text stays a text: strict servers refuse a message that has neither,
+    // such as an answer of thoughts alone, and then each later request of the session fails.
+    let mut message = json!({"role": "assistant", "content": text});
     if !calls.is_empty() {
         message["tool_calls"] = Value::Array(calls);
     }
-    message
+    crate::llm::with_reasoning(&message, Some(&reasoning), if reasoning_field.is_empty() { "reasoning_content" } else { reasoning_field })
 }
 
 impl Replay {
@@ -328,6 +323,19 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reasoning_of_a_record_goes_back_in_the_form_of_its_server() {
+        let parts = json!([{"type": "reasoning", "text": "why"}, {"type": "text", "text": "answer"}, {"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
+        let calls = json!([{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]);
+        let thinking = json!({"type": "thinking", "thinking": [{"type": "text", "text": "why"}]});
+        assert_eq!(assistant_message(&parts, "thinking"), json!({"role": "assistant", "content": [thinking, {"type": "text", "text": "answer"}], "tool_calls": calls}));
+        assert_eq!(assistant_message(&parts, "reasoning"), json!({"role": "assistant", "content": "answer", "reasoning": "why", "tool_calls": calls}));
+        assert_eq!(assistant_message(&parts, ""), json!({"role": "assistant", "content": "answer", "reasoning_content": "why", "tool_calls": calls}));
+        let only_call = json!([{"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
+        assert_eq!(assistant_message(&only_call, "thinking"), json!({"role": "assistant", "content": null, "tool_calls": calls}));
+        assert_eq!(assistant_message(&json!([{"type": "reasoning", "text": "why"}]), "reasoning_content"), json!({"role": "assistant", "content": "", "reasoning_content": "why"}));
+    }
 
     #[test]
     fn an_answer_without_a_call_has_a_text_even_if_it_is_empty() {
