@@ -104,8 +104,14 @@ fn text_part(text: &str) -> Value {
     json!([{"type": "text", "text": text}])
 }
 
+/// `reasoningTokens` is there only when the server reported it, so a reader can tell a count of
+/// zero from no count.
 fn usage_json(usage: &crate::llm::Usage) -> Value {
-    json!({"inputTokens": usage.input, "outputTokens": usage.output, "cacheReadTokens": usage.cached})
+    let mut json = json!({"inputTokens": usage.input, "outputTokens": usage.output, "cacheReadTokens": usage.cached});
+    if let Some(reasoning) = usage.reasoning {
+        json["reasoningTokens"] = json!(reasoning);
+    }
+    json
 }
 
 /// One writer for each record kind. The fields are those that the readers of the format use.
@@ -330,6 +336,24 @@ mod tests {
         assert_eq!(assistant_message(&json!([thought]), "reasoning"), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
         assert_eq!(assistant_message(&json!([]), ""), json!({"role": "assistant", "content": ""}));
         assert_eq!(assistant_message(&json!([thought, call]), "")["content"], Value::Null);
+    }
+
+    #[test]
+    fn the_usage_of_a_record_holds_the_reasoning_tokens_only_when_the_server_reported_them() {
+        let root = std::env::temp_dir().join(format!("crewhand-usage-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+        let parts = json!([{"type": "text", "text": "ok"}]);
+        for reasoning in [Some(30), Some(0), None] {
+            let usage = crate::llm::Usage { input: 5, output: 40, cached: 2, reasoning };
+            s.assistant(1, 1, &parts, &crate::llm::Reply { usage, ..Default::default() });
+        }
+        let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
+        let usages: Vec<Value> =
+            text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["type"] == "assistant/message").map(|r| r["data"]["usage"].clone()).collect();
+        assert_eq!(usages[0], json!({"inputTokens": 5, "outputTokens": 40, "cacheReadTokens": 2, "reasoningTokens": 30}));
+        assert_eq!(usages[1]["reasoningTokens"], 0);
+        assert_eq!(usages[2], json!({"inputTokens": 5, "outputTokens": 40, "cacheReadTokens": 2}), "no count, no field");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
