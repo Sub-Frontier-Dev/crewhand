@@ -815,8 +815,8 @@ impl Config {
             bail!("two servers of endpoints have the name {name}");
         }
         for model in &self.models {
-            if let Some(field) = model.reasoning_field.as_deref().filter(|f| !crate::llm::REASONING_FIELDS.contains(f)) {
-                bail!("model {} has reasoning_field {field}, but it is one of {}", model.id, crate::llm::REASONING_FIELDS.join(", "));
+            if let Some(field) = model.reasoning_field.as_deref().filter(|f| !crate::llm::REASONING_FIELDS.contains(f) && *f != crate::llm::THINKING_PARTS) {
+                bail!("model {} has reasoning_field {field}, but it is one of {}, {}", model.id, crate::llm::REASONING_FIELDS.join(", "), crate::llm::THINKING_PARTS);
             }
         }
         for model in self.models.iter().filter(|m| !m.endpoint.is_empty()) {

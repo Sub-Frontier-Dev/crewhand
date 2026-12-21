@@ -71,7 +71,7 @@ What crewhand knows about each model. A model that is not listed gets a window o
 | `compaction.summary_max_tokens` | 8192 | The most tokens of a summary. |
 | `compaction.end_above_tokens` | none | At the end of a turn, a longer history is compacted at once, while the server still has its prompt cache. Set it for a turn that a long pause follows. |
 | `reasoning_history` | `keep` | `keep` sends the reasoning of earlier answers back. `drop` leaves it out. The session records it either way. |
-| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. |
+| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. Or `thinking`, for a server that sends and takes the reasoning as parts of type `thinking` in the content of a message. |
 | `endpoint` | the main endpoint | The `name` of one of `endpoints`. |
 
 Compaction starts at the smaller of 80% of the window, and the window minus the answer and the headroom. First it cuts long tool results. If that is not enough, a summary replaces the older messages.
