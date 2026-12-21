@@ -44,7 +44,7 @@ impl Wire {
     }
 
     /// Refuses a form for the reasoning of earlier answers that the server of this family refuses.
-    pub fn check(self, reasoning_field: Option<ReasoningForm>) -> Result<()> {
+    pub fn check_reasoning_field(self, reasoning_field: Option<ReasoningForm>) -> Result<()> {
         match (self.family().history, reasoning_field) {
             (openai::History::Only(only), Some(form)) if form != only => {
                 bail!(
@@ -55,6 +55,14 @@ impl Wire {
                 )
             }
             (openai::History::AsMarked { .. } | openai::History::Only(_), _) => Ok(()),
+        }
+    }
+
+    /// Refuses the field `store` for a family whose server refuses it.
+    pub fn check_send_store(self, send_store: Option<bool>) -> Result<()> {
+        match (self.family().store, send_store) {
+            (openai::Store::Refused, Some(true)) => bail!("the server of the wire format {} refuses the field store. Remove send_store, or set it to false", word(self)),
+            (openai::Store::Sent | openai::Store::Refused, _) => Ok(()),
         }
     }
 }
