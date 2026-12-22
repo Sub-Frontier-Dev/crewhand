@@ -276,7 +276,10 @@ fn turn_result(result: Result<String, Stop>) -> Value {
     match result {
         Ok(text) => json!({"exit": 0, "report": text}),
         Err(Stop::Malformed(text)) => json!({"exit": 1, "error": text}),
-        Err(Stop::Failed(e)) => json!({"exit": 1, "error": format!("{e:#}")}),
+        Err(Stop::Failed(e)) => match e.downcast_ref::<crate::llm::Unserved>() {
+            Some(server) => json!({"exit": 1, "error": format!("{e:#}"), "why": server.why, "server": server}),
+            None => json!({"exit": 1, "error": format!("{e:#}")}),
+        },
     }
 }
 
@@ -613,6 +616,20 @@ async fn golden_context_overflow() {
         name: "overflow",
         lead: r#"[{"calls": [["read", {"file_path": "a.txt"}]], "compacted": {"text": "done after the compaction"}},
                   {"status": 400, "body": "This model's maximum context length is 32768 tokens"}]"#,
+        helper: "",
+        setup: none,
+        writable: true,
+        then: None,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn golden_refused_for_reasons_of_the_account() {
+    check(Scenario {
+        name: "refused",
+        lead: r#"[{"calls": [["read", {"file_path": "a.txt"}]]},
+                  {"status": 402, "body": "{\"error\": {\"message\": \"Insufficient credits. Add more credits and retry the request.\", \"code\": 402}}"}]"#,
         helper: "",
         setup: none,
         writable: true,

@@ -349,7 +349,10 @@ impl Agent {
         let reason = match &report {
             Ok(_) => json!({"kind": "completed"}),
             Err(Stop::Malformed(text)) => json!({"kind": "error", "error": {"message": text, "code": "MALFORMED_RESPONSE"}}),
-            Err(Stop::Failed(e)) => json!({"kind": "error", "error": {"message": format!("{e:#}")}}),
+            Err(Stop::Failed(e)) => match e.downcast_ref::<crate::llm::Unserved>() {
+                Some(unserved) => json!({"kind": "error", "error": {"message": format!("{e:#}"), "code": unserved.why}}),
+                None => json!({"kind": "error", "error": {"message": format!("{e:#}")}}),
+            },
         };
         self.session.turn_end(self.turn, reason);
         report

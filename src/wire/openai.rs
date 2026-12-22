@@ -332,6 +332,11 @@ impl Chunk {
         self.error.0.clone().map(Value::Object)
     }
 
+    /// The `message` of the error that the server sent.
+    pub fn error_message(&self) -> Option<String> {
+        self.error.0.as_ref()?.get("message")?.as_str().map(str::to_string)
+    }
+
     pub(super) fn read_into(self, collector: &mut Collector) {
         if let Some(usage) = self.usage.0 {
             collector.reply.usage = usage.generic();

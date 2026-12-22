@@ -16,7 +16,7 @@ Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first 
 |---|---|
 | `system/message` | the system prompt, at the start |
 | `user/message` | `content`, and `source.kind`: `user`, `instructions`, `runtime-context`, `skill-catalog`, `notice` or `image` |
-| `turn/start`, `turn/end` | `turn`, and at the end `reason`: `{"kind": "completed"}` or `{"kind": "error", "error": {"message", "code"}}` |
+| `turn/start`, `turn/end` | `turn`, and at the end `reason`: `{"kind": "completed"}` or `{"kind": "error", "error": {"message", "code"}}`. `code` names the kind of the error, if it has one: `MALFORMED_RESPONSE`, `NO_SERVICE` or `REFUSED`, the last two as the statuses `no_service` and `refused` of `crewhand run` |
 | `step/start`, `step/end` | `turn`, `step` |
 | `request/header` | the settings of the requests (`provider`, `model`, `reasoningEffort`, `maxTokens`) and the tool schemas, when they change |
 | `request/context` | `provider`, `model`, `contextWindow` |
