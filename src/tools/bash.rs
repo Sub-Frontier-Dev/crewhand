@@ -374,6 +374,14 @@ pub async fn bash(jobs: &Jobs, sandbox: &Sandbox, args: &Value, most_wait_ms: u6
         Some(dir) => sandbox.start.join(dir),
         None => sandbox.start.clone(),
     };
+    // The start of a program in a folder that is missing fails with the error of a missing
+    // program, which names the runner and not the folder.
+    if !workdir.is_dir() {
+        bail!(
+            "the workdir {} is not a folder that exists, so the command did not run. Make the folder in a command before, or leave workdir out and use cd in the command.",
+            workdir.display()
+        );
+    }
     let job = jobs.start(&sandbox.argv(command), &workdir, command)?;
     if args["run_in_background"].as_bool() == Some(true) {
         job.background.store(true, Ordering::SeqCst);
@@ -515,6 +523,26 @@ mod tests {
     fn new_jobs(store: Arc<Store>) -> (Jobs, mpsc::UnboundedReceiver<String>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Jobs::new(tx, store, vec!["CREWHAND_TEST_COMMAND_SECRET".into()]), rx)
+    }
+
+    #[tokio::test]
+    async fn a_call_with_a_workdir_that_is_no_folder_names_the_folder_and_runs_nothing() {
+        let root = std::env::temp_dir().join(format!("crewhand-workdir-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join("there")).unwrap();
+        std::fs::write(root.join("file"), "").unwrap();
+        let sb = Sandbox { runner: vec![], failures: vec![], writable: true, cwd: root.clone(), start: root.clone(), kept: None, own: vec![] };
+        let (jobs, _rx) = new_jobs(store(KEEP, 1 << 20));
+        let call = |workdir: String, background: bool| json!({"command": "mkdir -p made && touch made/ran", "workdir": workdir, "run_in_background": background});
+        // A folder that the command itself would make, relative and absolute, a file, and a folder below a file.
+        let missing = root.join("made").display().to_string();
+        for (workdir, background) in [("made".to_string(), false), (missing, true), ("file".to_string(), false), ("file/below".to_string(), false)] {
+            let error = format!("{:#}", bash(&jobs, &sb, &call(workdir.clone(), background), 5000).await.unwrap_err());
+            assert!(error.starts_with(&format!("the workdir {} is not a folder that exists", root.join(&workdir).display())), "{workdir}: {error}");
+            assert!(!error.contains("cannot start"), "{workdir}: {error}");
+        }
+        assert!(!root.join("made").exists() && jobs.all().is_empty());
+        assert_eq!(bash(&jobs, &sb, &json!({"command": "pwd", "workdir": "there"}), 5000).await.unwrap(), root.join("there").canonicalize().unwrap().display().to_string());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]
