@@ -153,11 +153,15 @@ impl Session {
     /// the facts of its `reply`. A replay reads the same answer back.
     pub fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply) -> u64 {
         let form = reply.reasoning_form.map_or(json!(""), |form| json!(form));
-        self.record(
-            "assistant/message",
-            json!({"turn": turn, "step": step, "message": {"role": "assistant", "content": Part::all(answer)}, "usage": usage_json(&reply.usage),
-                   "finishReason": reply.finish, "reasoningField": form}),
-        )
+        let mut data = json!({"turn": turn, "step": step, "message": {"role": "assistant", "content": Part::all(answer)}, "usage": usage_json(&reply.usage),
+                              "finishReason": reply.finish, "reasoningField": form});
+        // Only what the server named, so that a reader can tell a name from no name.
+        for (field, name) in [("servedModel", &reply.served.model), ("servedProvider", &reply.served.provider)] {
+            if let Some(name) = name {
+                data[field] = json!(name);
+            }
+        }
+        self.record("assistant/message", data)
     }
 
     /// A tool call with its raw arguments, as the model wrote them. No replay reads it.
@@ -346,6 +350,7 @@ impl Replay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::Served;
 
     #[test]
     fn the_reasoning_of_a_record_goes_back_in_the_form_of_its_server() {
@@ -415,6 +420,24 @@ mod tests {
         assert_eq!(usages[0], json!({"inputTokens": 5, "outputTokens": 40, "cacheReadTokens": 2, "reasoningTokens": 30}));
         assert_eq!(usages[1]["reasoningTokens"], 0);
         assert_eq!(usages[2], json!({"inputTokens": 5, "outputTokens": 40, "cacheReadTokens": 2}), "no count, no field");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_record_of_an_answer_holds_the_model_and_the_provider_that_the_server_named() {
+        let root = std::env::temp_dir().join(format!("crewhand-served-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+        let answer = Answer { text: "ok".into(), ..Answer::default() };
+        let served = |model: Option<&str>, provider: Option<&str>| Served { model: model.map(str::to_string), provider: provider.map(str::to_string) };
+        for named in [served(Some("deepseek/deepseek-chat"), Some("DeepInfra")), served(Some("gpt-4o-mini-2024-07-18"), None), served(None, None)] {
+            s.assistant(1, 1, &answer, &Reply { served: named, ..Default::default() });
+        }
+        let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
+        let records: Vec<Value> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["type"] == "assistant/message").map(|r| r["data"].clone()).collect();
+        let names = |r: &Value| (r.get("servedModel").cloned(), r.get("servedProvider").cloned());
+        assert_eq!(names(&records[0]), (Some(json!("deepseek/deepseek-chat")), Some(json!("DeepInfra"))));
+        assert_eq!(names(&records[1]), (Some(json!("gpt-4o-mini-2024-07-18")), None), "a server that names no provider");
+        assert_eq!(names(&records[2]), (None, None), "no name, no field");
         std::fs::remove_dir_all(root).unwrap();
     }
 

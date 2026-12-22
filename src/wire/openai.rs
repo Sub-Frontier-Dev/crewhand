@@ -248,6 +248,9 @@ pub struct Chunk {
     choices: Lenient<Vec<Lenient<ChunkChoice>>>,
     usage: Lenient<RawUsage>,
     error: Lenient<Map<String, Value>>,
+    model: Lenient<String>,
+    /// A router such as OpenRouter names the provider that served the answer.
+    provider: Lenient<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -338,6 +341,7 @@ impl Chunk {
     }
 
     pub(super) fn read_into(self, collector: &mut Collector) {
+        collector.served(self.model.0, self.provider.0);
         if let Some(usage) = self.usage.0 {
             collector.reply.usage = usage.generic();
         }

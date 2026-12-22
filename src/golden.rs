@@ -127,10 +127,12 @@ fn reply(answer: &Value, body: &Value, step: usize) -> String {
         delta["reasoning_content"] = json!(reasoning);
     }
     let prompt = answer["prompt"].as_u64().unwrap_or(10);
+    // As a router does: each chunk names the model that answered and the provider that served it.
+    let (model, provider) = (format!("{}-2026", body["model"].as_str().unwrap_or("")), "scripted");
     let events = format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-        json!({"choices": [{"index": 0, "delta": delta}]}),
-        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": prompt, "completion_tokens": 3}})
+        json!({"model": model, "provider": provider, "choices": [{"index": 0, "delta": delta}]}),
+        json!({"model": model, "provider": provider, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": prompt, "completion_tokens": 3}})
     );
     format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}")
 }

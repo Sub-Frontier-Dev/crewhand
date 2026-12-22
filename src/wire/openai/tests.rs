@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::{Choice, Endpoint, ThinkingBudget};
-use crate::wire::{Call, Reasoning, Reply};
+use crate::wire::{Call, Reasoning, Reply, Served};
 
 fn read(chunks: &[Value]) -> Reply {
     let mut collector = Collector::default();
@@ -233,4 +233,22 @@ fn a_server_that_refuses_the_store_field_gets_none() {
     assert_eq!((from_yaml.send_store, Endpoint::default().send_store), (Some(false), None));
     let asked = Endpoint { send_store: Some(true), ..Endpoint::default() };
     assert_eq!(body_of(&asked, &Model::default(), &Choice::default(), &[], &[], None)["store"], false, "the default family sends it, as a setting of true does");
+}
+
+#[test]
+fn an_answer_keeps_the_model_and_the_provider_that_the_server_names() {
+    let served = |model: Option<&str>, provider: Option<&str>| Served { model: model.map(str::to_string), provider: provider.map(str::to_string) };
+    // The chunks of a router name the full model and the provider in each chunk.
+    let routed = [
+        json!({"id": "gen-1", "model": "deepseek/deepseek-chat", "provider": "DeepInfra", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "Hi"}}]}),
+        json!({"id": "gen-1", "model": "deepseek/deepseek-chat", "provider": "DeepInfra", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}),
+    ];
+    assert_eq!(read(&routed).served, served(Some("deepseek/deepseek-chat"), Some("DeepInfra")));
+    let direct = [json!({"model": "deepseek-v4.1-flash-1214", "choices": [{"index": 0, "delta": {"content": "Hi"}}]})];
+    assert_eq!(read(&direct).served, served(Some("deepseek-v4.1-flash-1214"), None), "a server without a router names no provider");
+    let whole = [json!({"model": "gpt-4o-mini-2024-07-18", "provider": "OpenAI", "choices": [{"index": 0, "message": {"content": "Hi"}, "finish_reason": "stop"}]})];
+    assert_eq!(read(&whole).served, served(Some("gpt-4o-mini-2024-07-18"), Some("OpenAI")), "a whole answer, not a stream");
+    let odd = [json!({"model": "", "provider": {"name": "x"}, "choices": []}), json!({"model": "late-name", "choices": []}), json!({"model": "other", "choices": []})];
+    assert_eq!(read(&odd).served, served(Some("late-name"), None), "an empty name or one of another shape names nothing, and the first name stays");
+    assert_eq!(read(&[json!({"choices": []})]).served, Served::default());
 }
