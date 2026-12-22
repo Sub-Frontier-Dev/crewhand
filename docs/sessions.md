@@ -20,7 +20,7 @@ Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first 
 | `step/start`, `step/end` | `turn`, `step` |
 | `request/header` | the settings of the requests (`provider`, `model`, `reasoningEffort`, `maxTokens`) and the tool schemas, when they change |
 | `request/context` | `provider`, `model`, `contextWindow` |
-| `assistant/message` | the parts of an answer (`reasoning`, `text`, `tool-call`), the field of the reasoning, the finish reason and the token usage |
+| `assistant/message` | the parts of an answer (`reasoning`, `text`, `tool-call`), the field of the reasoning, the finish reason, the token usage, and the names of the model and the provider that served it (`servedModel`, `servedProvider`) |
 | `tool/call` | `callId`, `name`, and the arguments as the model wrote them |
 | `tool/result` | `toolCallId`, `isError` and the text of the result. `arguments` holds the arguments that the call ran with, if they differ from those of `tool/call`, for example after a correction by a hook or of a wrong name of a parameter. |
 | `compaction/start`, `compaction/end` | a compaction and whether it failed |
@@ -35,6 +35,10 @@ Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first 
 The `usage` of an `assistant/message` and of a `compaction/summary` is `{"inputTokens", "outputTokens", "cacheReadTokens"}`. `inputTokens` does not hold the cached tokens. `outputTokens` is the whole answer, thinking included.
 
 `reasoningTokens` is the part of `outputTokens` that the model server counted as reasoning. It comes from `usage.completion_tokens_details.reasoning_tokens` of the answer. The field is there only when the server reported the count, and it is never more than `outputTokens`. A server that does not report it leaves the field out. A reader then has the `reasoning` part of the message, and can estimate the split from the length of its text. A session of an older crewhand has no such field either.
+
+## The model that answered
+
+`request/header` and `request/context` hold the model of the config. `servedModel` of an `assistant/message` is the `model` field of the answer, the name that the server gives the model that answered. It is often the full name of an alias, such as a name with a date. `servedProvider` is the `provider` field of the answer. A router, such as OpenRouter, names there the provider that it chose for the request. If the answer names no model or no provider, the record leaves out its field. A different name in `servedModel` is no fault: it is the same model under its full name, or the model that a router chose.
 
 ## Continuing a session
 

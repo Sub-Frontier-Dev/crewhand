@@ -3392,6 +3392,8 @@
             "role": "assistant"
           },
           "reasoningField": "reasoning_content",
+          "servedModel": "m-2026",
+          "servedProvider": "scripted",
           "step": 1,
           "turn": 1,
           "usage": {
@@ -3501,6 +3503,8 @@
             "role": "assistant"
           },
           "reasoningField": "",
+          "servedModel": "m-2026",
+          "servedProvider": "scripted",
           "step": 2,
           "turn": 1,
           "usage": {
@@ -3578,6 +3582,8 @@
             "role": "assistant"
           },
           "reasoningField": "",
+          "servedModel": "m-2026",
+          "servedProvider": "scripted",
           "step": 3,
           "turn": 1,
           "usage": {
@@ -4023,6 +4029,8 @@
             "role": "assistant"
           },
           "reasoningField": "",
+          "servedModel": "m-2026",
+          "servedProvider": "scripted",
           "step": 1,
           "turn": 1,
           "usage": {
@@ -4100,6 +4108,8 @@
             "role": "assistant"
           },
           "reasoningField": "",
+          "servedModel": "m-2026",
+          "servedProvider": "scripted",
           "step": 2,
           "turn": 1,
           "usage": {
@@ -4175,6 +4185,8 @@
             "role": "assistant"
           },
           "reasoningField": "",
+          "servedModel": "m-2026",
+          "servedProvider": "scripted",
           "step": 3,
           "turn": 1,
           "usage": {

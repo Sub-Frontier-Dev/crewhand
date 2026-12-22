@@ -204,6 +204,16 @@ pub struct Reply {
     pub calls: Vec<Call>,
     pub finish: String,
     pub usage: Usage,
+    pub served: Served,
+}
+
+/// The model and the provider that the server names in its answer. A server often names the full
+/// name of the model that an alias of the request stands for, and a router names the provider that
+/// it chose. Each is None when the server does not name it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Served {
+    pub model: Option<String>,
+    pub provider: Option<String>,
 }
 
 impl Reply {
@@ -249,6 +259,17 @@ impl Collector {
     fn reasoning(&mut self, text: &str, form: ReasoningForm) {
         self.reply.reasoning.push_str(text);
         self.reply.reasoning_form.get_or_insert(form);
+    }
+
+    /// Each chunk of a stream names the same model and provider, so the first name stays. An empty
+    /// name names nothing.
+    fn served(&mut self, model: Option<String>, provider: Option<String>) {
+        let served = &mut self.reply.served;
+        for (slot, name) in [(&mut served.model, model), (&mut served.provider, provider)] {
+            if slot.is_none() {
+                *slot = name.filter(|n| !n.trim().is_empty());
+            }
+        }
     }
 
     /// A part of the call at `index`. A server that gives no index sends each call whole.
