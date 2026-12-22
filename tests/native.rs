@@ -273,6 +273,54 @@ async fn a_model_server_that_is_gone_ends_the_turn_with_4_and_keeps_its_session(
     assert_eq!(outcome["status"], "no_service");
     assert!(outcome["session_id"].as_str().is_some_and(|id| id.starts_with("session-")), "{outcome}");
     assert!(outcome["error"].as_str().unwrap().contains("(after 2 tries)"), "{outcome}");
+    assert_eq!((&outcome["server"]["endpoint"], &outcome["server"]["http_status"]), (&json!("default"), &Value::Null), "{outcome}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_refusal_for_reasons_of_the_account_ends_the_turn_with_5_and_names_what_the_server_said() {
+    let root = std::env::temp_dir().join(format!("crewhand-native-refused-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("work")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(0));
+    let seen = requests.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            read_request(&mut socket).await;
+            *seen.lock().unwrap() += 1;
+            let body = r#"{"error":{"message":"Insufficient credits","code":402}}"#;
+            let reply = format!("HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            let _ = socket.shutdown().await;
+        }
+    });
+    let config = format!(
+        "endpoint: {{name: paid, base_url: '{url}', retry: {{max: 3, first_delay_ms: 10, max_delay_ms: 10}}}}\nagent: {{model: m}}\nsessions: {{dir: '{root}/sessions'}}\n",
+        root = root.display()
+    );
+    std::fs::write(root.join("crewhand.yaml"), config).unwrap();
+    std::fs::write(root.join("task.md"), "Work.\n").unwrap();
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_crewhand"))
+        .args(["run", "-c"])
+        .arg(root.join("crewhand.yaml"))
+        .arg("--cwd")
+        .arg(root.join("work"))
+        .arg("--task")
+        .arg(root.join("task.md"))
+        .args(["--output", "json"])
+        .env("HOME", &root)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(5), "{}", String::from_utf8_lossy(&out.stderr));
+    let outcome: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(outcome["status"], "refused");
+    assert_eq!(outcome["server"], json!({"endpoint": "paid", "http_status": 402, "message": "Insufficient credits", "retry_after_secs": null}));
+    assert!(outcome["session_id"].as_str().is_some_and(|id| id.starts_with("session-")), "{outcome}");
+    assert_eq!(*requests.lock().unwrap(), 1, "a refusal gets no other try");
     std::fs::remove_dir_all(root).unwrap();
 }
 

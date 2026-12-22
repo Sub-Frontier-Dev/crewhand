@@ -45,7 +45,8 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `idle_timeout_ms` | 300000 | How long the server may send nothing before the try counts as failed. |
 | `parallel` | 16 | How many requests the server serves at once. If more agents run, they take turns by whole turns, so that each keeps its prompt cache. Use 1 for a server with one request slot. |
 | `retry.max` | 3 | More tries after an error that can pass: no connection, a broken stream, 429 or 5xx. |
-| `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. |
+| `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. Each wait is a random part of it, from half to all, so that the workers of one server do not all try again at the same moment. |
+| `retry.max_server_wait_ms` | 300000 | The longest wait that the server may ask for with `Retry-After` (seconds or an HTTP date) or `retry-after-ms`. A shorter one counts when it is longer than the own wait. A longer one ends the tries at once, with the exit status 4 and the wait in the outcome. |
 | `thinking_budget.field`, `thinking_budget.by_effort` | none | A request field that gets a token budget for each thinking level. |
 | `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
 | `send_store` | the wire format decides | `true`: each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. Without it, each wire format but `mistral` sends the field. |

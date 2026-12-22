@@ -130,7 +130,7 @@ Input of `run_end`:
 {"event": "run_end", "session_id": "session-…", "cwd": "/work", "status": "completed", "text": "Status: done …"}
 ```
 
-`status` is one of `completed`, `malformed`, `failed`, `no_service` and `timed_out`, as in the outcome of `crewhand run`. `text` is the final answer, empty unless the turn completed. A turn that did not complete also has `error`.
+`status` is one of `completed`, `malformed`, `failed`, `no_service`, `refused` and `timed_out`, as in the outcome of `crewhand run`. `text` is the final answer, empty unless the turn completed. A turn that did not complete also has `error`.
 
 Output: nothing, or `{}`.
 

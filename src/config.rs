@@ -89,11 +89,17 @@ pub struct Retry {
     pub max: u32,
     pub first_delay_ms: u64,
     pub max_delay_ms: u64,
+    /// The longest wait that a server may ask for with `Retry-After`. A longer one ends the tries
+    /// at once, and the outcome names it.
+    pub max_server_wait_ms: u64,
 }
+
+/// The default of `retry.max_server_wait_ms`.
+pub const DEFAULT_MAX_SERVER_WAIT_MS: u64 = 300_000;
 
 impl Default for Retry {
     fn default() -> Retry {
-        Retry { max: 3, first_delay_ms: 1000, max_delay_ms: 30_000 }
+        Retry { max: 3, first_delay_ms: 1000, max_delay_ms: 30_000, max_server_wait_ms: DEFAULT_MAX_SERVER_WAIT_MS }
     }
 }
 

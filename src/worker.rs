@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::agent::{Agent, Profile, Shared, Stop};
 use crate::config::{Config, ResolvedRunner};
 use crate::hooks::{Extension, FromConfig};
-use crate::llm::Totals;
+use crate::llm::{Totals, Unserved, Why};
 use crate::session::Session;
 use crate::tools::{self, tmp::TmpView};
 
@@ -77,6 +77,9 @@ pub enum Status {
     Failed,
     /// The model server gave no answer in all tries. The session can go on when the server serves again.
     NoService,
+    /// The model server refused the request for reasons of the account: the key, the credit or the
+    /// plan. The session can go on after a person changed the account.
+    Refused,
     /// The turn reached `limits.turn_timeout_secs`. The session can go on.
     TimedOut,
     /// A signal stopped the worker. The session can go on.
@@ -93,18 +96,20 @@ pub struct Outcome {
     /// The session of the turn. None if the worker could not start one.
     pub session_id: Option<String>,
     pub usage: Totals,
+    /// What the model server said, for the statuses `no_service` and `refused`.
+    pub server: Option<Unserved>,
 }
 
 impl Outcome {
     /// The outcome of a worker that could not start its turn.
     pub fn not_started(error: &anyhow::Error) -> Outcome {
-        Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default() }
+        Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default(), server: None }
     }
 
     /// The outcome of a worker that a signal stopped, with its session and tokens so far.
     pub fn stopped(progress: &Progress) -> Outcome {
         let error = Some("stopped by a signal".to_string());
-        Outcome { status: Status::Stopped, report: String::new(), error, session_id: progress.session(), usage: progress.usage() }
+        Outcome { status: Status::Stopped, report: String::new(), error, session_id: progress.session(), usage: progress.usage(), server: None }
     }
 
     pub fn session_text(&self) -> &str {
@@ -202,14 +207,19 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
     let usage = agent.usage.clone();
     let Some(result) = result else {
         let error = format!("the turn reached its time limit of {} s", limit.unwrap_or_default());
-        return Outcome { status: Status::TimedOut, report: String::new(), error: Some(error), session_id, usage };
+        return Outcome { status: Status::TimedOut, report: String::new(), error: Some(error), session_id, usage, server: None };
     };
     match result {
-        Ok(report) => Outcome { status: Status::Completed, report, error: None, session_id, usage },
-        Err(Stop::Malformed(why)) => Outcome { status: Status::Malformed, report: String::new(), error: Some(why), session_id, usage },
+        Ok(report) => Outcome { status: Status::Completed, report, error: None, session_id, usage, server: None },
+        Err(Stop::Malformed(why)) => Outcome { status: Status::Malformed, report: String::new(), error: Some(why), session_id, usage, server: None },
         Err(Stop::Failed(e)) => {
-            let status = if e.downcast_ref::<crate::llm::NoService>().is_some() { Status::NoService } else { Status::Failed };
-            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage }
+            let server = e.downcast_ref::<Unserved>().cloned();
+            let status = match server.as_ref().map(|s| s.why) {
+                Some(Why::NoService) => Status::NoService,
+                Some(Why::Refused) => Status::Refused,
+                None => Status::Failed,
+            };
+            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage, server }
         }
     }
 }

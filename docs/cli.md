@@ -21,20 +21,36 @@ With `--output json` the result looks like this:
 
 ```json
 {"status": "completed", "report": "…", "error": null, "session_id": "session-…",
- "usage": {"requests": 12, "input_tokens": 80000, "cached_tokens": 60000, "output_tokens": 3000}}
+ "usage": {"requests": 12, "input_tokens": 80000, "cached_tokens": 60000, "output_tokens": 3000}, "server": null}
 ```
 
-`status` is `completed`, `malformed`, `failed`, `no_service`, `timed_out` or `stopped`. A worker that cannot start its turn, for example with an unknown `--resume` id, gives `failed` and `session_id: null`. Only a wrong command line or config (exit status 2) gives no JSON. After any status but `completed`, the session stays, and `--resume` can continue it with a message such as "Go on.". `usage` counts the requests of the main agent in this turn.
+`status` is `completed`, `malformed`, `failed`, `no_service`, `refused`, `timed_out` or `stopped`. A worker that cannot start its turn, for example with an unknown `--resume` id, gives `failed` and `session_id: null`. Only a wrong command line or config (exit status 2) gives no JSON. After any status but `completed`, the session stays, and `--resume` can continue it with a message such as "Go on.". `usage` counts the requests of the main agent in this turn.
+
+With `no_service` and `refused`, `server` says what the model server did, so that a caller can act on the right endpoint. Otherwise it is `null`.
+
+```json
+{"status": "refused", "report": "", "error": "the model server answered 402 Payment Required: …", "session_id": "session-…",
+ "usage": {"requests": 3, "input_tokens": 9000, "cached_tokens": 0, "output_tokens": 200},
+ "server": {"endpoint": "main", "http_status": 402, "message": "Insufficient credits", "retry_after_secs": null}}
+```
+
+| Field of `server` | Meaning |
+|---|---|
+| `endpoint` | The `name` of the endpoint of the request. |
+| `http_status` | The status of the last answer of the server. `null` if no answer came, for example without a connection. |
+| `message` | The `error.message` of the answer, or the start of its text. Without an answer, what went wrong. |
+| `retry_after_secs` | The wait that the server asked for in its last answer, with `Retry-After` or `retry-after-ms`. `null` if it asked for none. |
 
 ## Exit status
 
 | Status | Meaning |
 |---|---|
 | 0 | The turn completed. |
-| 1 | The model server refused the request or the harness failed, or the worker could not start. |
+| 1 | The model server refused the request itself, such as with 400, 404, 413 or 422, or the harness failed, or the worker could not start. |
 | 2 | The command line or the config is wrong. |
 | 3 | The model wrote tool calls that are not JSON too many times in a row. |
-| 4 | The model server gave no answer in all tries of `retry`: no connection, a broken stream, 429 or 5xx. The session stays, and a resume can go on when the server serves again. With `--output json`, the status is `no_service`. |
+| 4 | The model server gave no answer in all tries of `retry`: no connection, a broken stream, 429 or 5xx. The session stays, and a resume can go on when the server serves again. With `--output json`, the status is `no_service`. A server that asks for a wait longer than `retry.max_server_wait_ms` ends the tries at once. |
+| 5 | The model server refused the request for reasons of the account: 401, 402 or 403. The key, the credit or the plan of the endpoint does not allow it, or a content filter of the server blocks it. crewhand does not try again, because the next try fails the same way. The session stays, and a resume can go on after a person changed the account. With `--output json`, the status is `refused`. A 401, 402 or 403 with a `Retry-After` header counts as an error that can pass, because the server says when the refusal ends. |
 | 124 | The turn reached `limits.turn_timeout_secs`. The session stays. |
 | 130, 143 | Stopped by SIGINT or SIGTERM. The session stays. With `--output json`, the status is `stopped`. |
 

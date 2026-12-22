@@ -61,7 +61,7 @@ I created hello.txt with the text "hello".
 For a result that a program can read, add `--output json`:
 
 ```json
-{"status":"completed","report":"I created hello.txt with the text \"hello\".","error":null,"session_id":"session-…","usage":{"requests":2,"input_tokens":1200,"cached_tokens":0,"output_tokens":80}}
+{"status":"completed","report":"I created hello.txt with the text \"hello\".","error":null,"session_id":"session-…","usage":{"requests":2,"input_tokens":1200,"cached_tokens":0,"output_tokens":80},"server":null}
 ```
 
 The session of the worker is saved as a file, and `crewhand run --resume ID` continues it. See [docs/cli.md](docs/cli.md).
