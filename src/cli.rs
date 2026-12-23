@@ -91,7 +91,7 @@ fn parse_run(args: &[String]) -> Result<RunArgs> {
 }
 
 fn config(args: &RunArgs) -> Result<Config> {
-    let mut config = Config::read(&args.configs)?;
+    let mut config = crate::config::read(&args.configs)?;
     if let Some(model) = &args.model {
         config.agent.model = model.clone();
     }
@@ -101,7 +101,7 @@ fn config(args: &RunArgs) -> Result<Config> {
     if args.read_only {
         config.permission = Permission::ReadOnly;
     }
-    config.check()?;
+    crate::config::check(&config)?;
     Ok(config)
 }
 
@@ -121,10 +121,19 @@ fn task(args: &RunArgs) -> Result<String> {
 }
 
 fn setup(config: Config, cwd: PathBuf, progress: Arc<Progress>) -> Result<Setup> {
-    let runner = config.sandbox.runner.resolve()?;
+    let runner = crate::config::resolve_runner(&config.sandbox.runner)?;
     let sandboxed = runner.as_ref().is_some_and(|r| !r.is_empty());
     let tmp = TmpView::from_config(&config.sandbox, sandboxed, &cwd);
-    Ok(Setup { sessions: config.sessions.folder(), writable: config.permission == Permission::WorkspaceWrite, config, cwd, runner, tmp, extensions: Vec::new(), progress })
+    Ok(Setup {
+        sessions: crate::config::sessions_folder(&config.sessions),
+        writable: config.permission == Permission::WorkspaceWrite,
+        config,
+        cwd,
+        runner,
+        tmp,
+        extensions: Vec::new(),
+        progress,
+    })
 }
 
 async fn run(args: &RunArgs, mut config: Config, input: String, progress: Arc<Progress>) -> i32 {
@@ -136,7 +145,7 @@ async fn run(args: &RunArgs, mut config: Config, input: String, progress: Arc<Pr
         }
     };
     match std::env::current_dir() {
-        Ok(start) => config.resolve_paths(&start),
+        Ok(start) => crate::config::resolve_paths(&mut config, &start),
         Err(e) => {
             eprintln!("crewhand: cannot read the current folder: {e}");
             return Exit::Usage.code();

@@ -5,7 +5,7 @@ crewhand is a Rust crate with a library and the binary `crewhand`. A second, sma
 ## The front door
 
 ```
-crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
+crewhand run -c FILE... -> cli.rs -> Config (config.rs, with the types of crewhand-protocol) -> worker::run
 ```
 
 `cli.rs` builds a `worker::Setup`: the config, the work folder, the permission, the sandbox runner and extra extensions. Code that uses crewhand as a library builds one too. `worker::run` connects the MCP servers, adds the hooks of the config, builds the agent, runs one turn between the `run_start` and `run_end` hooks, and gives a `worker::Outcome`. `worker::drive` runs it on a runtime of one thread, handles SIGTERM and SIGINT, and stops every child process at the end.
@@ -26,7 +26,7 @@ crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
 | Module | Job |
 |---|---|
 | `cli.rs` | The command line and its exit statuses. |
-| `config.rs` | The config: every setting, its default and its check. |
+| `config.rs` | The config: the reading of its files and the check of each setting. The settings and their defaults are types of the crate `crewhand-protocol`. |
 | `worker.rs` | The start of one worker, its outcome and the signals. |
 | `agent/` | The loop of one agent, its tool calls, its helpers and its system prompt. |
 | `hooks/` | The hook and extension traits, the hooks that run programs, and the built-in notes. |

@@ -5,7 +5,7 @@ description: How to add a config field, a hook event, a built-in note, an extens
 
 # Extending the harness
 
-crewhand has one interface for every caller: the config (`src/config.rs`), the hooks (`src/hooks`), and the command line (`src/cli.rs`). A feature is a mechanism there. An orchestrator uses it through the config that it writes, and so does scratchcrew.
+crewhand has one interface for every caller: the config (its types in `crewhand-protocol/src/config.rs`, its checks in `src/config.rs`), the hooks (`src/hooks`), and the command line (`src/cli.rs`). A feature is a mechanism there. An orchestrator uses it through the config that it writes, and so does scratchcrew.
 
 ## 1. Decide where the feature goes
 
@@ -20,7 +20,7 @@ A feature that only scratchcrew needs is still built as one of these, and scratc
 
 ## 2. A config field
 
-- Add the field to the struct of its section in `src/config.rs`, with `///` text that says what it is and its unit (`_secs`, `_ms`). The sections use `#[serde(deny_unknown_fields, default)]`.
+- Add the field to the struct of its section in `crewhand-protocol/src/config.rs`, with `///` text that says what it is and its unit (`_secs`, `_ms`). The sections use `#[serde(deny_unknown_fields, default)]`.
 - A default that is not the zero of its type goes into the `Default` of the struct, or into a named constant. Never `Option` as "no limit": give a finite default.
 - Add the rule of a valid value to `Config::check`, with an error that names the field and the next step.
 - Read the field where it acts. Do not copy it into a second struct.
@@ -29,9 +29,9 @@ A feature that only scratchcrew needs is still built as one of these, and scratc
 
 ## 3. A hook event
 
-The events are the variants of `HookEvent` in `src/config.rs`. A new event needs all of these:
+The events are the variants of `hooks::Event` in `crewhand-protocol/src/hooks.rs`, which the config knows as `HookEvent`. A new event needs all of these:
 
-- A variant of `HookEvent` in `src/config.rs`.
+- A variant of `hooks::Event` in `crewhand-protocol/src/hooks.rs`.
 - A method of the `Hook` trait in `src/hooks/mod.rs` with a default that does nothing, and a method of `Hooks` that asks each hook in order. Decide how the answers of several hooks combine, and write it in the doc comment: the first denial wins, notes add up, the first message is sent.
 - The call in the loop (`src/agent`).
 - The input and output structs in `crewhand-protocol/src/hooks.rs`, typed, with `deny_unknown_fields` on the output, a new field of the input also in its owned twin `Heard`, and the method of `CommandHook` in `src/hooks/command.rs`. A hook that guards fails closed. A hook that adds text fails open with a warning.

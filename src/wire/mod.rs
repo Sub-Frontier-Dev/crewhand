@@ -22,65 +22,42 @@ mod qwen;
 mod testing;
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use crewhand_protocol::{Lenient, ReasoningForm};
+pub(crate) use crewhand_protocol::{Lenient, ReasoningForm};
 
 use crate::config::{Choice, Endpoint, Model};
 
 pub(crate) use openai::Chunk;
 
-/// The family of a model server: the form of its request body and of its answers.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Wire {
-    /// The chat completions API of OpenAI, which most servers speak.
-    #[default]
-    #[serde(rename = "openai")]
-    OpenAi,
-    /// The API of Mistral: no field `store`, and reasoning only as thinking parts.
-    Mistral,
-    /// DeepSeek: the reasoning of earlier answers in `reasoning_content`.
-    DeepSeek,
-    /// The Qwen models.
-    Qwen,
-    /// The GLM models of Z.ai.
-    Glm,
+pub(crate) use crewhand_protocol::config::Wire;
+
+fn family(wire: Wire) -> &'static openai::Family {
+    match wire {
+        Wire::OpenAi => &openai::FAMILY,
+        Wire::Mistral => &mistral::FAMILY,
+        Wire::DeepSeek => &deepseek::FAMILY,
+        Wire::Qwen => &qwen::FAMILY,
+        Wire::Glm => &glm::FAMILY,
+    }
 }
 
-impl Wire {
-    fn family(self) -> &'static openai::Family {
-        match self {
-            Wire::OpenAi => &openai::FAMILY,
-            Wire::Mistral => &mistral::FAMILY,
-            Wire::DeepSeek => &deepseek::FAMILY,
-            Wire::Qwen => &qwen::FAMILY,
-            Wire::Glm => &glm::FAMILY,
+/// Refuses a form for the reasoning of earlier answers that the server of this family refuses.
+pub(crate) fn check_reasoning_field(wire: Wire, reasoning_field: Option<ReasoningForm>) -> Result<()> {
+    match (family(wire).history, reasoning_field) {
+        (openai::History::Only(only), Some(form)) if form != only => {
+            bail!("the wire format {} takes reasoning only as {}, and its server refuses another form. Remove reasoning_field, or set it to {}", word(wire), word(only), word(only))
         }
+        (openai::History::AsMarked { .. } | openai::History::Only(_), _) => Ok(()),
     }
+}
 
-    /// Refuses a form for the reasoning of earlier answers that the server of this family refuses.
-    pub fn check_reasoning_field(self, reasoning_field: Option<ReasoningForm>) -> Result<()> {
-        match (self.family().history, reasoning_field) {
-            (openai::History::Only(only), Some(form)) if form != only => {
-                bail!(
-                    "the wire format {} takes reasoning only as {}, and its server refuses another form. Remove reasoning_field, or set it to {}",
-                    word(self),
-                    word(only),
-                    word(only)
-                )
-            }
-            (openai::History::AsMarked { .. } | openai::History::Only(_), _) => Ok(()),
-        }
-    }
-
-    /// Refuses the field `store` for a family whose server refuses it.
-    pub fn check_send_store(self, send_store: Option<bool>) -> Result<()> {
-        match (self.family().store, send_store) {
-            (openai::Store::Refused, Some(true)) => bail!("the server of the wire format {} refuses the field store. Remove send_store, or set it to false", word(self)),
-            (openai::Store::Sent | openai::Store::Refused, _) => Ok(()),
-        }
+/// Refuses the field `store` for a family whose server refuses it.
+pub(crate) fn check_send_store(wire: Wire, send_store: Option<bool>) -> Result<()> {
+    match (family(wire).store, send_store) {
+        (openai::Store::Refused, Some(true)) => bail!("the server of the wire format {} refuses the field store. Remove send_store, or set it to false", word(wire)),
+        (openai::Store::Sent | openai::Store::Refused, _) => Ok(()),
     }
 }
 
@@ -217,7 +194,7 @@ pub(crate) struct Request<'a> {
 impl Request<'_> {
     /// The body in the wire format of the endpoint.
     pub(crate) fn body(&self) -> Value {
-        openai::body(self, self.endpoint.wire.family())
+        openai::body(self, family(self.endpoint.wire))
     }
 }
 

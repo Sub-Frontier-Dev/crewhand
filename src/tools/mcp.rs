@@ -141,7 +141,7 @@ fn answer_in(text: &str, id: u64) -> Option<Answer> {
 impl Client {
     pub async fn connect(server: &McpServer) -> Result<Client> {
         let timeout = Duration::from_millis(server.timeout_ms.max(1000));
-        let link = match server.transport() {
+        let link = match crate::config::transport(server) {
             Transport::Http { url, headers } => Link::Http {
                 client: reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).build()?,
                 url: url.clone(),
