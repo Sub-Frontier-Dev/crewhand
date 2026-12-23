@@ -151,7 +151,7 @@ impl Job {
         let group = self.pgid;
         crate::process::signal(group, libc::SIGTERM);
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::time::sleep(crate::process::GRACE).await;
             crate::process::signal(group, libc::SIGKILL);
         });
     }
