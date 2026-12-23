@@ -4,7 +4,7 @@ Thank you for your interest in crewhand. Bug reports, fixes and ideas are welcom
 
 ## Build and test
 
-You need Rust 1.92 or newer and git. To run a worker by hand you also need `bwrap` (bubblewrap). See the [README](README.md).
+You need Rust and git. `rust-toolchain.toml` names the Rust version, and rustup installs it on the first build. To run a worker by hand you also need `bwrap` (bubblewrap). See the [README](README.md).
 
 ```sh
 cargo build
