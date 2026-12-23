@@ -49,7 +49,7 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 
 ### What scratchcrew relies on
 
-- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from the config that scratchcrew writes, and they stay byte for byte. A change in one is a change for scratchcrew. `.agents/skills/golden-transcripts/SKILL.md` says when that is allowed.
+- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from a config of their own, `base_config` in `src/golden.rs`, which has the form of the config that an orchestrator writes. They stay byte for byte. A change in one is a change for scratchcrew. `.agents/skills/golden-transcripts/SKILL.md` says when that is allowed.
 - scratchcrew writes the fields of `docs/config.md` and reads the session files of `docs/sessions.md`. Do not rename or drop a field or a record kind that it uses without a change in scratchcrew.
 - The end-to-end proof is the test scripts of scratchcrew, with crewhand as the harness of its workers. `.agents/skills/golden-transcripts/SKILL.md` gives the commands.
 
@@ -72,7 +72,7 @@ A limit is a trigger to rethink the design before you add code. It is not a targ
 
 - A check that guards the files, the sandbox or a limit fails closed. A missing, unknown or unreadable value gives the safe answer. A `before_tool` hook that fails denies the call. `auto` as the sandbox runner runs no command when bwrap does not work.
 - A hook that only adds text fails open, with a warning on standard error.
-- A missing setting gets a finite default, as a named value in `src/config.rs`.
+- A missing setting gets a finite default, as a named value in `src/config.rs`. The one exception is `limits.turn_timeout_secs`. Without it, crewhand sets no time limit for a turn, because the program that starts the worker holds that limit.
 
 ## Fixing bugs
 
