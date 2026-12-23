@@ -278,7 +278,7 @@ impl Collector {
         while self.reply.calls.len() <= index {
             self.reply.calls.push(Call::default());
         }
-        let slot = &mut self.reply.calls[index];
+        let Some(slot) = self.reply.calls.get_mut(index) else { return };
         if let Some(id) = id {
             slot.id = id;
         }

@@ -114,7 +114,7 @@ async fn read_most(pipe: Option<impl tokio::io::AsyncRead + Unpin>, most: usize)
             break;
         }
         let room = most.saturating_sub(kept.len());
-        kept.extend_from_slice(&chunk[..n.min(room)]);
+        kept.extend_from_slice(chunk.get(..n.min(room)).unwrap_or_default());
         cut |= n > room;
     }
     (kept, cut)

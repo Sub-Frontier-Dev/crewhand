@@ -18,7 +18,7 @@ use crate::wire::{Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Repl
 pub const FILE: &str = "session.v4.jsonl.zstd";
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Where a message in the user role comes from. The words are those of the session records.
@@ -325,8 +325,9 @@ impl Replay {
     /// refuses a history with an open call.
     fn close_open_calls(&mut self) {
         let mut at = 0;
-        while at < self.history.len() {
-            let calls: Vec<String> = match &self.history[at].message {
+        while let Some(held) = self.history.get(at) {
+            let seq = held.seq;
+            let calls: Vec<String> = match &held.message {
                 Message::Assistant(answer) => answer.calls.iter().map(|c| c.id.clone()).collect(),
                 Message::System(_) | Message::User { .. } | Message::Tool { .. } => Vec::new(),
             };
@@ -336,7 +337,6 @@ impl Replay {
                 answered.push(call_id.clone());
                 next += 1;
             }
-            let seq = self.history[at].seq;
             for id in calls.iter().filter(|id| !answered.contains(id)) {
                 let text = "This tool call did not run: the harness stopped before it, or its arguments were not valid JSON.";
                 let result = Message::Tool { call_id: id.clone(), text: text.to_string() };

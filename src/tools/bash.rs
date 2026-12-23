@@ -61,7 +61,7 @@ impl Tail {
         if let Some(Ok((file, path))) = &mut self.file
             && room > 0
         {
-            match file.write_all(&data[..room]) {
+            match file.write_all(data.get(..room).unwrap_or(data)) {
                 Ok(()) => self.written += room,
                 Err(e) => self.file = Some(Err(format!("cannot write {}: {e}", path.display()))),
             }
@@ -122,7 +122,7 @@ impl Tail {
     fn since_bytes(&self, from: usize) -> (&[u8], bool) {
         let kept_start = self.total - self.bytes.len();
         let start = from.max(kept_start).max(self.total.saturating_sub(KEEP));
-        (&self.bytes[start - kept_start..], start > from)
+        (self.bytes.get(start - kept_start..).unwrap_or_default(), start > from)
     }
 }
 
@@ -214,16 +214,17 @@ impl Jobs {
     fn start(&self, argv: &[String], workdir: &Path, label: &str) -> Result<Arc<Job>> {
         let (reader, writer) = std::io::pipe().context("cannot make a pipe")?;
         let error_writer = writer.try_clone()?;
-        let mut command = tokio::process::Command::new(&argv[0]);
-        command.args(&argv[1..]).current_dir(workdir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(writer)).stderr(std::process::Stdio::from(error_writer));
+        let Some((program, arguments)) = argv.split_first() else { bail!("there is no program to start") };
+        let mut command = tokio::process::Command::new(program);
+        command.args(arguments).current_dir(workdir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(writer)).stderr(std::process::Stdio::from(error_writer));
         for name in &self.secrets {
             command.env_remove(name);
         }
         own_session(&mut command);
-        let mut child = command.spawn().with_context(|| format!("cannot start {}", argv[0]))?;
+        let mut child = command.spawn().with_context(|| format!("cannot start {program}"))?;
         drop(command);
         // Without a pid, job_kill would signal group 0, the group of the harness itself.
-        let Some(pid) = child.id() else { bail!("{} started without a process id", argv[0]) };
+        let Some(pid) = child.id() else { bail!("{program} started without a process id") };
         let pgid = pid as i32;
         crate::process::register(pgid);
         let out = Arc::new(StdMutex::new(Tail::new(self.store.clone())));
@@ -231,7 +232,7 @@ impl Jobs {
         let (grown_tx, grown) = watch::channel(0);
         read_output(reader, out.clone(), grown_tx, eof_tx)?;
         let (tx, rx) = watch::channel(None);
-        let id = format!("bash-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+        let id = format!("bash-{}", uuid::Uuid::new_v4().simple().to_string().chars().take(16).collect::<String>());
         let job =
             Arc::new(Job { id: id.clone(), label: label.chars().take(120).collect(), pgid, out, ended: rx, grown, background: AtomicBool::new(false), read: AtomicUsize::new(0) });
         let notices = self.notices.clone();
@@ -284,7 +285,7 @@ fn read_output(mut reader: std::io::PipeReader, out: Arc<StdMutex<Tail>>, grown:
             }
             let total = {
                 let mut out = crate::lock(&out);
-                out.push(&buffer[..n]);
+                out.push(buffer.get(..n).unwrap_or(&buffer));
                 out.total
             };
             grown.send_replace(total);
@@ -369,7 +370,7 @@ fn render(job: &Job, status: &Ended) -> String {
 /// The milliseconds that a call waits for its command: what it asks for, or the default, and at
 /// most `most`, the setting `limits.command_wait_ms`.
 fn wait_ms(asked: Option<f64>, most: u64) -> u64 {
-    asked.map_or(DEFAULT_TIMEOUT_MS, |t| t as u64).clamp(1, most.clamp(1, MAX_TIMEOUT_MS))
+    asked.map_or(DEFAULT_TIMEOUT_MS, crate::whole).clamp(1, most.clamp(1, MAX_TIMEOUT_MS))
 }
 
 pub async fn bash(jobs: &Jobs, sandbox: &Sandbox, args: &Value, most_wait_ms: u64) -> Result<String> {
@@ -418,7 +419,7 @@ fn find(jobs: &Jobs, args: &Value) -> Result<Arc<Job>> {
 
 pub async fn job_output(jobs: &Jobs, args: &Value) -> Result<String> {
     let job = find(jobs, args)?;
-    let limit = Duration::from_millis(args["timeout_ms"].as_f64().map_or(30_000, |t| t as u64).clamp(1, MAX_TIMEOUT_MS));
+    let limit = Duration::from_millis(args["timeout_ms"].as_f64().map_or(30_000, crate::whole).clamp(1, MAX_TIMEOUT_MS));
     let mut found = String::new();
     if let Some(pattern) = args["wait_for"].as_str() {
         let pattern = regex::Regex::new(pattern).map_err(|e| anyhow::anyhow!("wait_for is not a regular expression: {e}"))?;
@@ -556,9 +557,16 @@ mod tests {
         assert_eq!(plain(&jobs, "exit 3", 5000).await, "(no output)\n[exit code: 3]");
     }
 
+    #[tokio::test]
+    async fn a_start_without_a_program_is_an_error() {
+        let (jobs, _notices) = new_jobs(store(64_000, 1 << 20));
+        let error = jobs.start(&[], &std::env::temp_dir(), "nothing").err().unwrap();
+        assert_eq!(error.to_string(), "there is no program to start");
+    }
+
     fn kept_path(text: &str) -> PathBuf {
         let at = text.find("kept whole in ").expect(text) + "kept whole in ".len();
-        PathBuf::from(text[at..].split(". ").next().unwrap())
+        PathBuf::from(text.get(at..).unwrap().split(". ").next().unwrap())
     }
 
     #[tokio::test]

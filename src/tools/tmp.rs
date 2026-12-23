@@ -166,15 +166,14 @@ fn replace_folder(text: &str, folder: &str, place: &str) -> String {
     let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find(folder) {
-        let after = &rest[at + folder.len()..];
+    while let Some((before, after)) = rest.split_once(folder) {
         let mut next = after.chars();
         let whole = match next.next() {
             None => true,
             Some('.') => !next.next().is_some_and(name),
             Some(c) => !name(c),
         };
-        out.push_str(&rest[..at]);
+        out.push_str(before);
         out.push_str(if whole { place } else { folder });
         rest = after;
     }

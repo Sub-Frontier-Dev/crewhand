@@ -25,7 +25,7 @@ async fn scripted_model(listener: tokio::net::TcpListener, bodies: Arc<Mutex<Vec
             if let Some((head, rest)) = text.split_once("\r\n\r\n") {
                 let length: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
                 if rest.len() >= length {
-                    break serde_json::from_str::<Value>(&rest[..length]).unwrap();
+                    break serde_json::from_str::<Value>(rest.get(..length).unwrap()).unwrap();
                 }
             }
         };

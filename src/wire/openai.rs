@@ -369,7 +369,7 @@ impl Delta {
         for call in self.tool_calls.0.into_iter().flatten() {
             let call = call.0.unwrap_or_default();
             let function = call.function.0.unwrap_or_default();
-            collector.call(call.index.0.map(|i| i as usize), call.id.0, function.name.0, function.arguments.0);
+            collector.call(call.index.0.and_then(|i| usize::try_from(i).ok()), call.id.0, function.name.0, function.arguments.0);
         }
     }
 }

@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use crate::prompts::{Prompts, Text};
 
-const THRESHOLDS: [u32; 3] = [3, 5, 8];
+/// The counts of the same call that get a note: a gentle one first, and the last one before the refusal.
+const GENTLE: u32 = 3;
+const LAST: u32 = 8;
+const THRESHOLDS: [u32; 3] = [GENTLE, 5, LAST];
 const PREVIEW: usize = 500;
 
 #[derive(Debug, PartialEq)]
@@ -46,18 +49,17 @@ impl Guard {
         let count = self.counts.entry(format!("{tool}\n{canonical}")).or_insert(0);
         *count += 1;
         let count = *count;
-        let last = THRESHOLDS[THRESHOLDS.len() - 1];
         let count_text = count.to_string();
-        if count > last {
+        if count > LAST {
             return Verdict::Refuse(prompts.fill(Text::RepeatRefused, &[("tool", tool), ("count", &count_text)]));
         }
         if !THRESHOLDS.contains(&count) {
             return Verdict::Run;
         }
-        if count == THRESHOLDS[0] {
+        if count == GENTLE {
             return Verdict::RunWithNote(prompts.get(Text::RepeatGentle).to_string());
         }
-        let next = (last + 1).to_string();
+        let next = (LAST + 1).to_string();
         Verdict::RunWithNote(prompts.fill(Text::RepeatWarning, &[("tool", tool), ("count", &count_text), ("arguments", &preview(&canonical)), ("next", &next)]))
     }
 }

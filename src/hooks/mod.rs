@@ -223,10 +223,13 @@ impl Hooks {
     /// that allows a call has seen the arguments that run, whatever its place in the order.
     pub async fn before_tool(&self, call: &Call<'_>, check: impl Fn(&Value) -> Result<(), String>) -> Result<Option<Value>, String> {
         let mut changed: Option<Value> = None;
-        let (mut at, mut allowed, mut changes) = (0, 0, 0);
+        let (mut allowed, mut changes) = (0, 0);
+        // The hooks in a ring, until each of them in a row allowed the same arguments.
+        let mut ring = self.hooks.iter().cycle();
         while allowed < self.hooks.len() {
+            let Some(hook) = ring.next() else { break };
             let now = Call { args: changed.as_ref().unwrap_or(call.args), ..*call };
-            match self.hooks[at].before_tool(&now).await {
+            match hook.before_tool(&now).await {
                 ToolVerdict::Deny(reason) => return Err(reason),
                 ToolVerdict::Change(args) if args != *now.args => {
                     changes += 1;
@@ -239,7 +242,6 @@ impl Hooks {
                 }
                 ToolVerdict::Allow | ToolVerdict::Change(_) => allowed += 1,
             }
-            at = (at + 1) % self.hooks.len();
         }
         Ok(changed)
     }

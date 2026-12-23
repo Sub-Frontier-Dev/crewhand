@@ -594,7 +594,7 @@ impl Agent {
 
     /// The schema of a tool that this agent offers.
     fn schema_of(&self, tool: &Tool) -> Option<&Value> {
-        self.kinds.iter().position(|k| k == tool).map(|at| &self.tools[at])
+        self.kinds.iter().zip(&self.tools).find(|(kind, _)| *kind == tool).map(|(_, schema)| schema)
     }
 
     async fn after(&mut self, name: &str, args: &Value, output: Output) -> String {

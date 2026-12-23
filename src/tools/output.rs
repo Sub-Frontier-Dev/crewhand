@@ -139,7 +139,7 @@ impl Store {
         let kept = self
             .create()
             .and_then(|(mut file, path)| {
-                file.write_all(&text.as_bytes()[..end]).with_context(|| format!("cannot write {}", path.display()))?;
+                file.write_all(text.as_bytes().get(..end).unwrap_or_default()).with_context(|| format!("cannot write {}", path.display()))?;
                 Ok(Kept::File { path, left_out: text.len() - end })
             })
             .unwrap_or_else(|e| Kept::Lost(format!("{e:#}")));
@@ -175,8 +175,8 @@ impl Store {
         };
         let mut out = vec![start.trim_end().to_string()];
         out.push(format!("=== the first {head} lines ==="));
-        out.extend(lines[..head].iter().map(|l| self.short(l)));
-        let middle: Vec<(usize, &str)> = (head..tail_from).filter(|&n| self.patterns.is_match(lines[n])).map(|n| (n, lines[n])).collect();
+        out.extend(lines.iter().take(head).map(|l| self.short(l)));
+        let middle: Vec<(usize, &str)> = lines.iter().enumerate().take(tail_from).skip(head).filter(|(_, l)| self.patterns.is_match(l)).map(|(n, l)| (n, *l)).collect();
         if !middle.is_empty() {
             let shown = pick(&middle, s.match_lines);
             out.push(format!("=== {} of the {} lines between them that look like a failure (line number: text) ===", shown.len(), middle.len()));
@@ -188,14 +188,14 @@ impl Store {
                 Kept::File { .. } | Kept::Lost(_) => String::new(),
             };
             out.push(format!("=== the last {} lines, from line {}{left_out} ===", lines.len() - tail_from, tail_from + 1));
-            out.extend(lines[tail_from..].iter().map(|l| self.short(l)));
+            out.extend(lines.iter().skip(tail_from).map(|l| self.short(l)));
         }
         out.join("\n")
     }
 
     fn short(&self, line: &str) -> String {
         match line.char_indices().nth(self.settings.line_chars) {
-            Some((at, _)) => format!("{} [...]", &line[..at]),
+            Some((at, _)) => format!("{} [...]", line.get(..at).unwrap_or(line)),
             None => line.to_string(),
         }
     }
@@ -217,7 +217,7 @@ fn pick<T: Copy>(items: &[T], most: usize) -> Vec<T> {
         return items.to_vec();
     }
     let first = most.div_ceil(2);
-    items[..first].iter().chain(&items[items.len() - (most - first)..]).copied().collect()
+    items.iter().take(first).chain(items.iter().skip(items.len() - (most - first))).copied().collect()
 }
 
 #[cfg(test)]
