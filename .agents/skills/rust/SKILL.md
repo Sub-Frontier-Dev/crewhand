@@ -75,7 +75,7 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 ## Lints and layout
 
 - `cargo clippy --all-targets` shows no warning. Fix the cause. If a lint is wrong in one place, put `#[expect(clippy::name, reason = "...")]` on the smallest item. Never use `#[allow]`.
-- The table `[lints.clippy]` in `Cargo.toml` holds the rules of this skill that clippy can check, each as `deny`: no `unwrap`, no panic macro, no catch-all arm on an enum, no dropped result, no byte index into a `str`, no cast that can cut a number. `clippy.toml` lets tests use `unwrap`, `expect` and `panic!`.
+- The table `[lints.clippy]` in `Cargo.toml` holds the rules of this skill that clippy can check, each as `deny`: no `unwrap`, no panic macro, no catch-all arm on an enum, no dropped result, no index into a slice or a JSON value, no byte index into a `str`, no cast that can cut a number. `clippy.toml` lets tests use `unwrap`, `expect` and `panic!`.
 - Run `cargo fmt` before you commit. `rustfmt.toml` holds the settings, with lines up to 180 characters, and the CI checks them.
 - Each `pub` item has a `///` comment of one short sentence that says what it is. Comments follow `AGENTS.md`: why, never history.
 - After you move, insert or split a function, read the doc comment above each changed item. A comment that now sits above the wrong item is a common slip of an edit.
