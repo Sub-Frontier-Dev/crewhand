@@ -2,6 +2,8 @@ name: Release
 
 # A tag v1.2.3 builds the program and the container image of version 1.2.3 and publishes both.
 # A run by hand builds the same and publishes nothing, to try the workflow before a tag.
+# Only a person who may write to the repository can push a tag or start a run by hand. Only the
+# release job gets a token that can write, and only it publishes.
 on:
   push:
     tags: ["v*"]
@@ -26,7 +28,7 @@ jobs:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the Rust toolchain
         run: rustup toolchain install --profile minimal --no-self-update
