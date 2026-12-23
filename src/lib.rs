@@ -3,6 +3,9 @@
 //!
 //! The public modules are the library API. It is not stable before version 1.
 
+// The limit of AGENTS.md for a function. clippy.toml holds the number. A test may be longer.
+#![cfg_attr(not(test), deny(clippy::too_many_lines))]
+
 mod agent;
 pub mod cli;
 mod compact;
