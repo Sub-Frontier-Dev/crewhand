@@ -384,9 +384,13 @@ pub enum RunnerName {
 /// The program prefix of the commands: None if no command may run, an empty list for no sandbox.
 pub type ResolvedRunner = Option<Vec<String>>;
 
+/// How long the test run of bwrap may take. A bwrap that does not end in this time does not work.
+const BWRAP_PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn bwrap_works() -> bool {
-    let probe = std::process::Command::new("bwrap").args(["--ro-bind", "/", "/", "true"]).stderr(std::process::Stdio::null()).status();
-    probe.is_ok_and(|s| s.success())
+    let mut probe = std::process::Command::new("bwrap");
+    probe.args(["--ro-bind", "/", "/", "true"]);
+    matches!(crate::process::run_blocking(probe, BWRAP_PROBE_LIMIT, 0), Ok(crate::process::Blocking::Ended { code: Some(0), .. }))
 }
 
 impl Runner {

@@ -1,8 +1,10 @@
 //! The child processes of the harness, other than the commands of the bash tool: the hooks, the
-//! command tools and the MCP servers over stdio.
+//! command tools, the MCP servers over stdio and git.
 //!
 //! Each child runs in its own process group, so that a stop reaches the programs that it starts
 //! too. A child that passes its time limit, or whose caller is dropped, is stopped with its group.
+//! Only the bash tool and an MCP server over stdio start their child themselves, because it
+//! outlives one call.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -157,6 +159,75 @@ pub async fn run(mut command: tokio::process::Command, input: Option<Vec<u8>>, l
     }
 }
 
+/// What `run_blocking` gives: the bytes that the child printed, or why there are none.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Blocking {
+    Ended { code: Option<i32>, stdout: Vec<u8> },
+    TimedOut,
+}
+
+/// `run` for code that cannot await, such as a file tool on the blocking pool: the child gets no
+/// input and its own process group, at most `most` bytes of its output are kept, and after `limit`
+/// the whole group is stopped. The output is bytes, because a path is not always UTF-8.
+pub(crate) fn run_blocking(mut command: std::process::Command, limit: Duration, most: usize) -> std::io::Result<Blocking> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let end = std::time::Instant::now() + limit;
+    command.process_group(0).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let mut child = command.spawn()?;
+    let mut group = Group::new(i32::try_from(child.id()).unwrap_or(0));
+    let pipe = child.stdout.take();
+    let (send, read) = std::sync::mpsc::channel();
+    // A thread reads, so that the wait below can end at the limit while the child still holds the pipe.
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(pipe) = pipe {
+            let mut pipe = pipe.take(most as u64);
+            let _ = pipe.read_to_end(&mut kept);
+            // The rest is read and dropped, so that the child never waits on a full pipe.
+            let _ = std::io::copy(&mut pipe.into_inner(), &mut std::io::sink());
+        }
+        // The receiver is gone after the limit, and then nobody wants the bytes.
+        let _ = send.send(kept);
+    });
+    let mut stdout = read.recv_timeout(limit).ok();
+    // A child can close its output and run on.
+    while let Some(printed) = stdout.take() {
+        if let Some(status) = child.try_wait()? {
+            group.done();
+            return Ok(Blocking::Ended { code: status.code(), stdout: printed });
+        }
+        if std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+            stdout = Some(printed);
+        }
+    }
+    // The drop of `group` stops the child. A thread waits for its end, so that no dead process stays in the table.
+    drop(group);
+    std::thread::spawn(move || child.wait());
+    Ok(Blocking::TimedOut)
+}
+
+/// How long one call of git may take. A git that hangs, such as one on a network file system that
+/// does not answer, must not hold a file tool or the start of a worker.
+const GIT_LIMIT: Duration = Duration::from_secs(30);
+const GIT_MOST: usize = 256 << 20;
+
+/// What `git` with `args` prints in `folder`, or None if git is missing, fails or does not end in
+/// time. Each caller has an answer without git, so a failure is no error.
+pub(crate) fn git(folder: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = std::process::Command::new("git");
+    command.args(args).current_dir(folder);
+    match run_blocking(command, GIT_LIMIT, GIT_MOST).ok()? {
+        Blocking::Ended { code: Some(0), stdout } => Some(stdout),
+        Blocking::Ended { .. } => None,
+        Blocking::TimedOut => {
+            eprintln!("crewhand: git {} did not end within {} s in {}, so the answer comes without git", args.join(" "), GIT_LIMIT.as_secs(), folder.display());
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +249,53 @@ mod tests {
         // More input than a pipe holds, to a child that never reads it.
         let out = run(shell("sleep 30"), Some(vec![b'x'; 1 << 20]), Duration::from_millis(500), 1 << 20).await.unwrap();
         assert!(out.timed_out);
+    }
+
+    fn blocking(script: &str, limit: Duration, most: usize) -> Blocking {
+        let mut command = std::process::Command::new("bash");
+        command.args(["-c", script]);
+        run_blocking(command, limit, most).unwrap()
+    }
+
+    #[test]
+    fn a_blocking_run_gives_the_output_and_ends_each_child_that_does_not_end_in_time() {
+        let long = Duration::from_secs(20);
+        assert_eq!(blocking("printf 'a\\0b'; exit 3", long, 100), Blocking::Ended { code: Some(3), stdout: b"a\0b".to_vec() });
+        assert_eq!(blocking("head -c 1048576 /dev/zero | tr '\\0' x", long, 10), Blocking::Ended { code: Some(0), stdout: b"xxxxxxxxxx".to_vec() }, "more than a pipe holds");
+        let started = std::time::Instant::now();
+        let dir = std::env::temp_dir().join(format!("crewhand-blocking-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pids = dir.join("pids");
+        // Each script names its processes in the file, also the one that it starts beside itself.
+        for hangs in ["sleep 30", "echo early; sleep 30", "exec >&-; sleep 30", "sleep 30 & echo $! >> \"$0\"; sleep 30"] {
+            let mut command = std::process::Command::new("bash");
+            command.args(["-c", &format!("echo $$ >> \"$0\"; {hangs}")]).arg(&pids);
+            assert_eq!(run_blocking(command, Duration::from_millis(300), 100).unwrap(), Blocking::TimedOut, "{hangs}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "each run ends at its limit");
+        let pids: Vec<String> = std::fs::read_to_string(&pids).unwrap().lines().map(String::from).collect();
+        assert_eq!(pids.len(), 5);
+        let alive = |pid: &String| std::path::Path::new("/proc").join(pid).exists();
+        for _ in 0..200 {
+            if !pids.iter().any(alive) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!pids.iter().any(alive), "each process of a run that timed out is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_answers_in_a_repository_and_gives_none_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("crewhand-git-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(git(&dir, &["rev-parse", "--show-toplevel"]), None, "no repository");
+        assert_eq!(git(&dir.join("missing"), &["rev-parse", "--show-toplevel"]), None, "no folder");
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
+        let root = git(&dir, &["rev-parse", "--show-toplevel"]).unwrap();
+        assert_eq!(std::path::Path::new(String::from_utf8(root).unwrap().trim()), dir.canonicalize().unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

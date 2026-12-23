@@ -123,8 +123,8 @@ pub(crate) enum Begin {
 }
 
 fn git_root(cwd: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git").args(["rev-parse", "--show-toplevel"]).current_dir(cwd).stderr(std::process::Stdio::null()).output().ok()?;
-    out.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+    let out = crate::process::git(cwd, &["rev-parse", "--show-toplevel"])?;
+    Some(PathBuf::from(String::from_utf8_lossy(&out).trim()))
 }
 
 /// Runs one turn of the main agent. An error means that the worker could not start, for example
