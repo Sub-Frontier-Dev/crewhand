@@ -16,6 +16,7 @@ use crate::hooks::{self, AgentFacts, Answer, Extension, Facts, Hooks};
 use crate::llm::{self, Totals};
 use crate::prompts::{Prompts, Text};
 use crate::repeat;
+use crate::session::record::{Code, Fault, Reason, RequestConfig};
 use crate::session::{Held, Session, Source};
 use crate::tools::kind::{Access, Builtin, Tool, fix_names};
 use crate::tools::{self, Skill, bash, mcp};
@@ -368,13 +369,11 @@ impl Agent {
         if report.is_ok() {
             self.compact_at_end().await;
         }
+        let failed = |message: String, code| Reason::Error { error: Fault { message, code } };
         let reason = match &report {
-            Ok(_) => json!({"kind": "completed"}),
-            Err(Stop::Malformed(text)) => json!({"kind": "error", "error": {"message": text, "code": "MALFORMED_RESPONSE"}}),
-            Err(Stop::Failed(e)) => match e.downcast_ref::<crate::llm::Unserved>() {
-                Some(unserved) => json!({"kind": "error", "error": {"message": format!("{e:#}"), "code": unserved.why}}),
-                None => json!({"kind": "error", "error": {"message": format!("{e:#}")}}),
-            },
+            Ok(_) => Reason::Completed,
+            Err(Stop::Malformed(text)) => failed(text.clone(), Some(Code::MalformedResponse)),
+            Err(Stop::Failed(e)) => failed(format!("{e:#}"), e.downcast_ref::<crate::llm::Unserved>().map(|unserved| Code::Unserved(unserved.why))),
         };
         self.session.turn_end(self.turn, reason);
         report
@@ -390,7 +389,8 @@ impl Agent {
             let header = Some((self.choice.clone(), self.tools.len()));
             if header != self.header {
                 self.header = header;
-                let config = json!({"provider": endpoint.name, "model": self.choice.model, "reasoningEffort": self.choice.effort, "maxTokens": model.max_tokens});
+                let config =
+                    RequestConfig { provider: endpoint.name.clone(), model: self.choice.model.clone(), reasoning_effort: self.choice.effort.clone(), max_tokens: model.max_tokens };
                 self.session.request_header(config, &self.tools, model.context_window);
             }
             let mut messages = vec![Message::System(self.system_prompt())];

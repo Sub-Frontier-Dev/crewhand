@@ -10,6 +10,8 @@ Each record is one line of JSON, compressed as a zstd frame of its own. The fram
 
 Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first line is the head of the session: `{"type": "session", "version": 4, "id": ..., "createdAt": ..., "cwd": ..., "isSeeded": false, "delegationDepth": 0 or 1}`.
 
+The file `src/session/record.rs` holds each record kind as a type. The writer and the reader of crewhand use these types. A reader takes a missing field as empty or zero. It leaves out a record of a kind that it does not know, and a record with a field in another form than the type names. The number of such a record still counts.
+
 ## Record kinds
 
 | Kind | Data |
