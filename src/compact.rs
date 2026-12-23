@@ -261,13 +261,13 @@ async fn summarize(m: &Model<'_>, messages: &[Message], tools: &[Value], usage: 
     let request = wire::Request { endpoint: m.endpoint, model: m.entry, choice: m.choice, messages, tools, max_tokens: Some(m.policy.1) };
     let mut body = request.body();
     let reply = llm::complete(m.client, m.endpoint, &body).await?;
-    usage.add(&reply.usage);
+    llm::count(usage, &reply.usage);
     if reply.calls.is_empty() {
         return Ok(reply);
     }
     wire::without_tool_calls(&mut body);
     let reply = llm::complete(m.client, m.endpoint, &body).await?;
-    usage.add(&reply.usage);
+    llm::count(usage, &reply.usage);
     Ok(reply)
 }
 

@@ -9,23 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::{Config, Permission};
 use crate::tools::tmp::TmpView;
-use crate::worker::{self, Outcome, Progress, Setup, Start, Status};
-
-/// The turn completed.
-pub const COMPLETED: i32 = 0;
-/// The model server refused the request itself or the harness failed, or the worker could not start.
-pub const FAILED: i32 = 1;
-/// The command line or the config is wrong.
-pub const USAGE: i32 = 2;
-/// The model wrote tool calls that are not JSON too often in a row. A resume can go on.
-pub const MALFORMED: i32 = 3;
-/// The model server gave no answer in all tries. A resume can go on when it serves again.
-pub const NO_SERVICE: i32 = 4;
-/// The model server refused the request for reasons of the account: 401, 402 or 403. A resume
-/// can go on after a change of the key, the credit or the plan.
-pub const REFUSED: i32 = 5;
-/// The turn reached its time limit, as `timeout` gives it. A resume can go on.
-pub const TIMED_OUT: i32 = 124;
+use crate::worker::{self, Exit, Outcome, Progress, Setup, Start, Status};
 
 const HELP: &str = "crewhand: a small headless worker harness for LLM agents
 
@@ -148,20 +132,20 @@ async fn run(args: &RunArgs, mut config: Config, input: String, progress: Arc<Pr
         Ok(cwd) => cwd,
         Err(e) => {
             eprintln!("crewhand: cannot use the work folder: {e}");
-            return USAGE;
+            return Exit::Usage.code();
         }
     };
     match std::env::current_dir() {
         Ok(start) => config.resolve_paths(&start),
         Err(e) => {
             eprintln!("crewhand: cannot read the current folder: {e}");
-            return USAGE;
+            return Exit::Usage.code();
         }
     }
     // Hooks, MCP servers and commands start in the work folder.
     if let Err(e) = std::env::set_current_dir(&cwd) {
         eprintln!("crewhand: cannot enter the work folder {}: {e}", cwd.display());
-        return USAGE;
+        return Exit::Usage.code();
     }
     let start = match args.resume.clone() {
         Some(session_id) => Start::Resume { session_id, input },
@@ -176,24 +160,16 @@ async fn run(args: &RunArgs, mut config: Config, input: String, progress: Arc<Pr
         Err(e) => {
             eprintln!("crewhand: {e:#}");
             if args.output == Output::Json {
-                print_json(&Outcome::not_started(&e));
+                print_json(&worker::not_started(&e));
             }
-            return FAILED;
+            return Exit::Failed.code();
         }
     };
-    let status = match outcome.status {
-        Status::Completed => COMPLETED,
-        Status::Malformed => MALFORMED,
-        Status::Failed => FAILED,
-        Status::NoService => NO_SERVICE,
-        Status::Refused => REFUSED,
-        Status::TimedOut => TIMED_OUT,
-        Status::Stopped => worker::TERMINATED,
-    };
+    let status = outcome.status.exit().code();
     match args.output {
         Output::Json => print_json(&outcome),
         Output::Text if outcome.status == Status::Completed => println!("{}", outcome.report),
-        Output::Text => eprintln!("crewhand: {}. The session {} stays.", outcome.error.as_deref().unwrap_or_default(), outcome.session_text()),
+        Output::Text => eprintln!("crewhand: {}. The session {} stays.", outcome.error.as_deref().unwrap_or_default(), outcome.session_id.as_deref().unwrap_or("(none)")),
     }
     status
 }
@@ -209,15 +185,15 @@ pub fn main(raw: &[String]) -> i32 {
         Some("run") => {}
         Some("help" | "--help" | "-h") => {
             print!("{HELP}");
-            return COMPLETED;
+            return Exit::Completed.code();
         }
         Some("--version" | "-V") if raw.len() == 1 => {
             println!("crewhand {}", env!("CARGO_PKG_VERSION"));
-            return COMPLETED;
+            return Exit::Completed.code();
         }
         _ => {
             eprintln!("crewhand: unknown command line. Run crewhand help.");
-            return USAGE;
+            return Exit::Usage.code();
         }
     }
     let prepared = parse_run(raw.get(1..).unwrap_or_default()).and_then(|args| {
@@ -228,14 +204,14 @@ pub fn main(raw: &[String]) -> i32 {
         Ok(ready) => ready,
         Err(e) => {
             eprintln!("crewhand: {e:#}");
-            return USAGE;
+            return Exit::Usage.code();
         }
     };
     let input = match task(&args) {
         Ok(text) => text,
         Err(e) => {
             eprintln!("crewhand: {e:#}");
-            return USAGE;
+            return Exit::Usage.code();
         }
     };
     let progress: Arc<Progress> = Arc::default();
@@ -244,7 +220,7 @@ pub fn main(raw: &[String]) -> i32 {
     if let worker::Ending::Signal(_) = ending
         && args.output == Output::Json
     {
-        print_json(&Outcome::stopped(&progress));
+        print_json(&worker::stopped(&progress));
     }
     ending.status()
 }

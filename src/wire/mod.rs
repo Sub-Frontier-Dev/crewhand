@@ -159,7 +159,7 @@ pub(crate) struct Call {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Usage {
+pub(crate) struct Usage {
     /// Prompt tokens that were not read from the cache.
     pub input: u64,
     pub output: u64,
@@ -170,7 +170,7 @@ pub struct Usage {
 
 impl Usage {
     /// All tokens of the prompt, the part of the context window that the request used.
-    pub fn prompt(&self) -> u64 {
+    pub(crate) fn prompt(&self) -> u64 {
         self.input + self.cached
     }
 }
