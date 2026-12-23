@@ -6,11 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 
 use crate::config::{McpServer, Transport};
+use crate::wire::Lenient;
 
 enum Link {
     Http { client: reqwest::Client, url: String, headers: Vec<(String, String)>, session: Mutex<Option<String>> },
@@ -40,15 +43,99 @@ impl std::fmt::Display for SessionGone {
 
 impl std::error::Error for SessionGone {}
 
+/// One message of a server that answers a request.
+#[derive(Deserialize, Default)]
+struct Answer {
+    #[serde(default)]
+    id: Lenient<u64>,
+    #[serde(default)]
+    error: Lenient<Fault>,
+    #[serde(default)]
+    result: Value,
+}
+
+#[derive(Deserialize, Default)]
+struct Fault {
+    #[serde(default)]
+    message: Lenient<String>,
+}
+
+/// The result of `initialize`.
+#[derive(Deserialize, Default)]
+struct Start {
+    #[serde(default)]
+    instructions: Lenient<String>,
+    #[serde(default)]
+    capabilities: Lenient<Offered>,
+}
+
+#[derive(Deserialize, Default)]
+struct Offered {
+    #[serde(default)]
+    resources: Lenient<serde_json::Map<String, Value>>,
+}
+
+/// One page of `tools/list`.
+#[derive(Deserialize, Default)]
+struct ToolPage {
+    #[serde(default)]
+    tools: Lenient<Vec<Lenient<Listed>>>,
+    #[serde(default, rename = "nextCursor")]
+    next_cursor: Lenient<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct Listed {
+    #[serde(default)]
+    name: Lenient<String>,
+    #[serde(default)]
+    description: Lenient<String>,
+    /// The schema as the server gives it. It goes to the model as it is.
+    #[serde(default, rename = "inputSchema")]
+    input_schema: Option<Value>,
+}
+
+/// The result of `tools/call`.
+#[derive(Deserialize, Default)]
+struct Called {
+    #[serde(default)]
+    content: Lenient<Vec<Lenient<Part>>>,
+    #[serde(default, rename = "isError")]
+    is_error: Lenient<bool>,
+}
+
+#[derive(Deserialize, Default)]
+struct Part {
+    #[serde(default, rename = "type")]
+    kind: Lenient<String>,
+    #[serde(default)]
+    text: Lenient<String>,
+    #[serde(default)]
+    resource: Lenient<Embedded>,
+}
+
+#[derive(Deserialize, Default)]
+struct Embedded {
+    #[serde(default)]
+    text: Lenient<String>,
+}
+
+/// A result in its form, or the default of the form if the server sent something else.
+fn read<T: DeserializeOwned + Default>(result: Value) -> T {
+    serde_json::from_value(result).unwrap_or_default()
+}
+
 fn hello() -> Value {
     json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "crewhand", "version": env!("CARGO_PKG_VERSION")}})
 }
 
-fn answer_in(text: &str, id: u64) -> Option<Value> {
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
-        return Some(v);
+/// The answer to request `id` in the body of an HTTP response: the body itself, or the event of a stream that has the id.
+fn answer_in(text: &str, id: u64) -> Option<Answer> {
+    // A body that is JSON in another form than an answer still counts as the answer, with no result.
+    if let Ok(whole) = serde_json::from_str::<Lenient<Answer>>(text) {
+        return Some(whole.0.unwrap_or_default());
     }
-    text.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok()).find(|v| v["id"].as_u64() == Some(id))
+    text.lines().filter_map(|l| l.strip_prefix("data:")).filter_map(|d| serde_json::from_str::<Lenient<Answer>>(d.trim()).ok()?.0).find(|answer| answer.id.0 == Some(id))
 }
 
 impl Client {
@@ -80,19 +167,21 @@ impl Client {
         let mut client =
             Client { name: server.name.clone(), instructions: None, resources: false, tools: Vec::new(), link, timeout, next_id: std::sync::atomic::AtomicU64::new(1) };
         let init = tokio::time::timeout(Duration::from_secs(30), client.request("initialize", hello())).await.map_err(|_elapsed| anyhow!("no answer to initialize in 30 s"))??;
-        client.instructions = init["instructions"].as_str().map(str::to_string);
-        client.resources = init["capabilities"]["resources"].is_object();
+        let start: Start = read(init);
+        client.instructions = start.instructions.0;
+        client.resources = start.capabilities.0.is_some_and(|offered| offered.resources.0.is_some());
         client.notify("notifications/initialized").await?;
         let mut cursor: Option<String> = None;
         loop {
             let params = cursor.as_ref().map_or(json!({}), |c| json!({"cursor": c}));
-            let list = client.request("tools/list", params).await?;
-            for tool in list["tools"].as_array().into_iter().flatten() {
-                let name = format!("mcp__{}__{}", server.name, tool["name"].as_str().unwrap_or_default());
-                client.tools.push(json!({"name": name, "description": tool["description"].as_str().unwrap_or(""),
-                                         "parameters": tool.get("inputSchema").cloned().unwrap_or(json!({"type": "object"}))}));
+            let page: ToolPage = read(client.request("tools/list", params).await?);
+            for tool in page.tools.0.unwrap_or_default() {
+                let tool = tool.0.unwrap_or_default();
+                let name = format!("mcp__{}__{}", server.name, tool.name.0.unwrap_or_default());
+                let description = tool.description.0.unwrap_or_default();
+                client.tools.push(json!({"name": name, "description": description, "parameters": tool.input_schema.unwrap_or(json!({"type": "object"}))}));
             }
-            cursor = list["nextCursor"].as_str().map(str::to_string);
+            cursor = page.next_cursor.0;
             if cursor.is_none() {
                 break;
             }
@@ -162,18 +251,18 @@ impl Client {
                     if io.1.read_line(&mut line).await? == 0 {
                         bail!("the server {} ended", self.name);
                     }
-                    if let Ok(v) = serde_json::from_str::<Value>(&line)
-                        && v["id"].as_u64() == Some(id)
+                    if let Ok(Lenient(Some(answer))) = serde_json::from_str::<Lenient<Answer>>(&line)
+                        && answer.id.0 == Some(id)
                     {
-                        break v;
+                        break answer;
                     }
                 }
             }
         };
-        if answer["error"].is_object() {
-            bail!("{}", answer["error"]["message"].as_str().unwrap_or("error"));
+        if let Some(fault) = answer.error.0 {
+            bail!("{}", fault.message.0.as_deref().unwrap_or("error"));
         }
-        Ok(answer["result"].clone())
+        Ok(answer.result)
     }
 
     /// A new session over HTTP, in place of one that the server forgot: initialize and initialized,
@@ -198,18 +287,17 @@ impl Client {
             Err(_) => (format!("Error: the tool {tool} gave no answer in {} s", self.timeout.as_secs()), true),
             Ok(Err(e)) => (format!("Error: {e}"), true),
             Ok(Ok(result)) => {
-                let text: Vec<String> = result["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|part| match part["type"].as_str() {
-                        Some("text") => part["text"].as_str().unwrap_or("").to_string(),
-                        Some("resource") => part["resource"]["text"].as_str().unwrap_or("").to_string(),
+                let called: Called = read(result);
+                let text = called.content.0.unwrap_or_default().into_iter().map(|part| {
+                    let part = part.0.unwrap_or_default();
+                    match part.kind.0.as_deref() {
+                        Some("text") => part.text.0.unwrap_or_default(),
+                        Some("resource") => part.resource.0.and_then(|resource| resource.text.0).unwrap_or_default(),
                         Some(other) => format!("[{other} content]"),
                         None => String::new(),
-                    })
-                    .collect();
-                (text.join("\n"), result["isError"].as_bool().unwrap_or(false))
+                    }
+                });
+                (text.collect::<Vec<String>>().join("\n"), called.is_error.0.unwrap_or(false))
             }
         }
     }
@@ -252,6 +340,44 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+    #[test]
+    fn an_answer_with_an_odd_field_keeps_its_other_fields() {
+        let page: ToolPage =
+            read(json!({"tools": [{"name": "a", "description": 7, "inputSchema": {"type": "object", "required": ["x"]}}, "no tool", {"name": ["b"]}], "nextCursor": 3}));
+        let listed = page.tools.0.unwrap().into_iter().map(|tool| tool.0.unwrap_or_default());
+        let tools: Vec<(Option<String>, Option<String>, Option<Value>)> = listed.map(|t| (t.name.0, t.description.0, t.input_schema)).collect();
+        let schema = json!({"type": "object", "required": ["x"]});
+        assert_eq!(tools, [(Some("a".to_string()), None, Some(schema)), (None, None, None), (None, None, None)], "a tool in another form is a tool without a name");
+        assert_eq!(page.next_cursor.0, None, "a cursor that is no text ends the list");
+        assert!(read::<ToolPage>(json!({"tools": "none"})).tools.0.is_none());
+        assert!(read::<ToolPage>(Value::Null).tools.0.is_none());
+
+        let start: Start = read(json!({"instructions": ["x"], "capabilities": {"resources": {}}}));
+        assert_eq!((start.instructions.0, start.capabilities.0.unwrap().resources.0.is_some()), (None, true));
+        assert!(read::<Start>(json!({"capabilities": {"resources": true}})).capabilities.0.unwrap().resources.0.is_none());
+
+        let parts =
+            json!([{"type": "text", "text": "one"}, 5, {"type": "resource", "resource": {"text": "two"}}, {"type": "image"}, {"type": "text", "text": 9}, {"text": "no type"}]);
+        let called: Called = read(json!({"content": parts, "isError": "yes"}));
+        let kinds: Vec<Option<String>> = called.content.0.unwrap().into_iter().map(|part| part.0.unwrap_or_default().kind.0).collect();
+        assert_eq!(kinds, [Some("text".into()), None, Some("resource".into()), Some("image".into()), Some("text".into()), None]);
+        assert_eq!(called.is_error.0, None, "only true is an error");
+        assert_eq!(read::<Called>(json!({"content": {}, "isError": true})).is_error.0, Some(true));
+    }
+
+    #[test]
+    fn the_answer_to_a_request_is_the_body_or_the_event_with_its_id() {
+        let whole = answer_in(r#"{"jsonrpc":"2.0","id":4,"result":{"ok":true}}"#, 4).unwrap();
+        assert_eq!(whole.result, json!({"ok": true}));
+        let events = "event: message\ndata: {\"id\":\"4\",\"result\":1}\ndata: not json\ndata: {\"id\":3,\"result\":2}\n\ndata: {\"id\":4,\"result\":3}\n";
+        assert_eq!(answer_in(events, 4).unwrap().result, json!(3), "an id as text and another id are not the answer");
+        assert!(answer_in(events, 9).is_none());
+        let fault = answer_in(r#"{"id":4,"error":{"code":-1,"message":7}}"#, 4).unwrap();
+        assert!(fault.error.0.is_some_and(|f| f.message.0.is_none()), "an error without a text is still an error");
+        assert!(answer_in(r#"{"id":4,"error":"broken","result":5}"#, 4).unwrap().error.0.is_none());
+        assert_eq!(answer_in("[1, 2]", 4).unwrap().result, Value::Null, "a body in another form answers with nothing");
+    }
 
     #[tokio::test]
     async fn a_stdio_server_gives_its_tools_page_by_page_and_its_results() {
