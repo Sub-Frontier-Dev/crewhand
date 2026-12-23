@@ -34,7 +34,7 @@ The events are the variants of `HookEvent` in `src/config.rs`. A new event needs
 - A variant of `HookEvent` in `src/config.rs`.
 - A method of the `Hook` trait in `src/hooks/mod.rs` with a default that does nothing, and a method of `Hooks` that asks each hook in order. Decide how the answers of several hooks combine, and write it in the doc comment: the first denial wins, notes add up, the first message is sent.
 - The call in the loop (`src/agent`).
-- The input and output structs in `src/hooks/command.rs`, typed, with `deny_unknown_fields` on the output, and the method of `CommandHook`. A hook that guards fails closed. A hook that adds text fails open with a warning.
+- The input and output structs in `crewhand-protocol/src/hooks.rs`, typed, with `deny_unknown_fields` on the output, a new field of the input also in its owned twin `Heard`, and the method of `CommandHook` in `src/hooks/command.rs`. A hook that guards fails closed. A hook that adds text fails open with a warning.
 - The section of the event in `docs/hooks.md`, with an example of its input and output.
 - A test in `hooks/command.rs` with a script that keeps its input, so the test checks what the program got.
 

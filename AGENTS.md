@@ -41,7 +41,7 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | The connection to the model server: the request, the stream, the retries | `src/llm.rs` |
 | What a request body and an answer hold for each family of servers, and the generic form of a message | `src/wire`: the generic form in `mod.rs`, one file for each family |
 | The session file: the writer, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
-| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
+| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses, the input and the answers of hooks and command tools | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
 | Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
 
 ### Neutral core
@@ -69,7 +69,7 @@ A limit is a trigger to rethink the design before you add code. It is not a targ
 - If you find a second copy, remove one, or make one call the other. Do this before you fix a bug in either.
 - The module that owns a rule says so in its first doc comment. `src/config.rs` and `src/hooks/mod.rs` show the form.
 - Read JSON and YAML with serde into typed structs. Write them with a serializer, never with `format!` and inserted values.
-- Data that passes between processes is JSON of one typed struct, or one plain value. The hooks show the form: `hooks/command.rs` holds the structs of their input and output. Add no new text protocol.
+- Data that passes between processes is JSON of one typed struct, or one plain value. The hooks show the form: the module `hooks` of `crewhand-protocol` holds the structs of their input and output. Add no new text protocol.
 
 ## Safety checks and limits
 

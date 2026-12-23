@@ -9,6 +9,7 @@ A hook is a program that runs at one point of the loop of an agent. A command to
 - It runs in a process group of its own. After `timeout_secs` the group gets SIGTERM, and SIGKILL 3 seconds later. The default is 30 for a hook and 600 for a tool. The least is 1.
 - It may print at most `tool_output.file_bytes` bytes on each of standard output and standard error. A program that prints more fails.
 - An answer is one JSON object. An empty output means "nothing to do". An answer with an unknown field counts as a broken answer.
+- A hook written in Rust can use the types of the crate `crewhand-protocol` of this repository: `hooks::Heard` reads the input, `hooks::ToolCall` reads the input of a command tool, and `hooks::Decision` and its siblings write the answers.
 - `helpers: false` keeps the entry from the helpers of the main agent. The default is `true`.
 - Several hooks of one event run in the order of the config.
 

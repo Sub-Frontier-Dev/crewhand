@@ -9,92 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crewhand_protocol::hooks::{AfterSummary, Decision, ForSummary, Input, Next, Note, Nothing, ToolInput, Verdict};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Answer, Call, Compaction, Done, Ended, Facts, Hook, Pending, Run, ToolHandler, ToolVerdict};
 use crate::config::{HookEvent, HookSpec, ToolSpec};
-use crate::worker::Status;
-
-#[derive(Serialize)]
-struct Input<'a> {
-    event: HookEvent,
-    session_id: &'a str,
-    cwd: &'a Path,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    arguments: Option<&'a Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    is_error: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ran: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cut_at_limit: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<Status>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<&'a str>,
-}
-
-/// The answer of a `before_tool` hook. An empty output allows the call.
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Decision {
-    decision: Verdict,
-    /// Why the call is denied: the model reads it.
-    reason: Option<String>,
-    /// The arguments that an allowed call runs with in place of its own.
-    arguments: Option<serde_json::Map<String, Value>>,
-}
-
-#[derive(Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum Verdict {
-    Allow,
-    Deny,
-}
-
-/// The answer of an `after_tool` hook. An empty output adds nothing.
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Note {
-    note: Option<String>,
-}
-
-/// The answer of an `after_answer` hook. An empty output sends nothing.
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Next {
-    #[serde(rename = "continue")]
-    message: Option<String>,
-}
-
-/// The answer of a `before_compact` hook. An empty output adds nothing.
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct ForSummary {
-    instructions: Option<String>,
-}
-
-/// The answer of an `after_compact` hook. An empty output adds nothing.
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct AfterSummary {
-    message: Option<String>,
-}
-
-/// The answer of a hook that only hears of an event: an empty output or `{}`.
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Heard {}
 
 /// What a program gave: its output if it ended with status 0, else why it failed. An output over
 /// `most` bytes is a failure too: crewhand keeps no more of any output.
@@ -187,7 +108,7 @@ impl CommandHook {
             return;
         }
         let event = input.event;
-        if let Err(why) = run(&self.spec.command, &self.work, self.input(input), self.limit(), self.most).await.and_then(|out| parse::<Heard>(&out)) {
+        if let Err(why) = run(&self.spec.command, &self.work, self.input(input), self.limit(), self.most).await.and_then(|out| parse::<Nothing>(&out)) {
             eprintln!("crewhand: the hook {} of {event:?} failed: {why}", self.name());
         }
     }
@@ -274,14 +195,6 @@ impl Hook for CommandHook {
     fn run_end<'a>(&'a mut self, run: &'a Run<'a>, ended: &'a Ended<'a>) -> Pending<'a, ()> {
         Box::pin(self.tell(Input { status: Some(ended.status), text: Some(ended.text), error: ended.error, ..base(HookEvent::RunEnd, run.session_id, run.cwd) }))
     }
-}
-
-#[derive(Serialize)]
-struct ToolInput<'a> {
-    tool: &'a str,
-    arguments: &'a Value,
-    cwd: &'a Path,
-    session_id: &'a str,
 }
 
 /// A tool that a program runs. Its standard output is the result.
@@ -418,7 +331,7 @@ mod tests {
         let run = Run { cwd: &dir, session_id: "s-9" };
         end.run_start(&run).await;
         assert!(!dir.join("end.in").exists() || std::fs::read_to_string(dir.join("end.in")).unwrap().is_empty(), "a hook of another event does not run");
-        end.run_end(&run, &Ended { status: Status::TimedOut, text: "", error: Some("the turn reached its time limit of 9 s") }).await;
+        end.run_end(&run, &Ended { status: crate::worker::Status::TimedOut, text: "", error: Some("the turn reached its time limit of 9 s") }).await;
         let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("end.in")).unwrap()).unwrap();
         assert_eq!(seen, json!({"event": "run_end", "session_id": "s-9", "cwd": dir, "status": "timed_out", "text": "", "error": "the turn reached its time limit of 9 s"}));
         std::fs::remove_dir_all(dir).unwrap();

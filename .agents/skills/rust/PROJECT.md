@@ -25,7 +25,7 @@ The repository is a workspace of two crates in edition 2024. `crewhand` has a li
 - A check before the act: `start_helper` checks all arguments before it makes the session of the helper.
 - An invariant in an `expect`: `expect("each built-in tool has a row")`.
 - Enums in place of strings: `Permission`, `HookEvent`, `RunnerName`, `Status`, `prompts::Text`, `tools::kind::Tool`. `Source` in `crewhand-protocol` is an enum whose serde words are those of the session records.
-- A typed struct in place of a JSON value: `Config`, and the hook input in `hooks/command.rs`.
+- A typed struct in place of a JSON value: `Config`, and the hook input in `crewhand-protocol/src/hooks.rs`.
 - A type that another program reads: the records of a session file in `crewhand-protocol/src/session.rs`, and the outcome and the exit statuses of `crewhand run` in `crewhand-protocol/src/run.rs`. A change of a type there is a change for each program that uses the crate.
 - A module doc that names its rule: `src/config.rs` and `src/hooks/mod.rs`.
 - Named constants: `cli::USAGE`, `worker::TERMINATED`, `HookSpec::DEFAULT_TIMEOUT_SECS`.
