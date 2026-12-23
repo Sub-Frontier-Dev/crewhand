@@ -21,7 +21,7 @@ crewhand is young. The config can still change before version 1.0.
 ## Requirements
 
 - Linux. Windows is not supported and will not be. macOS is not supported, because the sandbox needs bubblewrap.
-- [Rust](https://rustup.rs) 1.92 or newer, to build it.
+- [Rust](https://rustup.rs), to build it. `rust-toolchain.toml` names the version, and rustup installs it on the first build.
 - [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), which runs the commands of the model in a sandbox. [docs/isolation.md](docs/isolation.md) says what it does and how to check it.
 - git. It is optional. crewhand uses it to find the root of a project and to skip ignored files in searches.
 - A model server with the OpenAI chat completions API, such as vLLM, llama.cpp, Ollama, LM Studio or a cloud provider.

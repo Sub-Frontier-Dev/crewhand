@@ -2,7 +2,7 @@
 name = "crewhand"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.100.1"
 license = "AGPL-3.0-only"
 description = "A small headless worker harness for LLM agents over the OpenAI chat completions API, with hooks for any orchestrator"
 repository = "https://github.com/Sub-Frontier-Dev/crewhand"
