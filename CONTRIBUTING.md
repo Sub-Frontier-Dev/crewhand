@@ -15,6 +15,8 @@ cargo fmt --check
 
 The tests need no model server. They use a scripted fake server.
 
+A change of the dependencies must also pass `cargo deny check`, from [cargo-deny](https://github.com/EmbarkStudios/cargo-deny). The file `deny.toml` holds its rules: the licenses that fit the AGPL-3.0, the security advisories, and crates.io as the only source.
+
 ## How the code is laid out
 
 - `src/cli.rs`: the command line.

@@ -1,0 +1,30 @@
+# The rules of `cargo deny check` for the crates that crewhand builds on.
+# The fields are described at https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+
+[graph]
+# crewhand runs on Linux only, so crates for other systems are not part of the check.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+[advisories]
+yanked = "deny"
+# Each entry needs a reason and goes away with the update that fixes it.
+ignore = []
+
+[licenses]
+# Licenses whose terms allow a use in a program under the AGPL-3.0. A new license is a decision, not a routine addition.
+allow = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
+confidence-threshold = 0.8
+
+[licenses.private]
+# crewhand itself is not published to a registry.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
