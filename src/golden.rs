@@ -165,19 +165,6 @@ async fn mcp_server(listener: tokio::net::TcpListener) {
     }
 }
 
-/// A script file that can start: a test thread that forks while it is open for its write keeps
-/// it busy for a moment.
-fn script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for _ in 0..100 {
-        match std::process::Command::new(path).arg("probe").stdin(std::process::Stdio::null()).output() {
-            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(20)),
-            _ => break,
-        }
-    }
-}
-
 /// An orchestrator as programs of the config: a `before_tool` hook that denies a path in `/x/`,
 /// an `after_tool` hook that adds notes, and the command tool `ask_planner`, which writes its
 /// answer to the file that its last argument names.
@@ -328,8 +315,8 @@ fn folders(scenario: &Scenario) -> (PathBuf, PathBuf, PathBuf) {
     for file in ["a.txt", "b.txt", "sub/c.txt", "big.txt", "img.png", ".agent/skills/demo/SKILL.md"] {
         std::fs::File::options().write(true).open(work.join(file)).unwrap().set_modified(fixed).unwrap();
     }
-    script(&bin.join("policy"), FAKE_POLICY);
-    script(&bin.join("runner"), FAKE_RUNNER);
+    crate::testing::script(&bin.join("policy"), FAKE_POLICY);
+    crate::testing::script(&bin.join("runner"), FAKE_RUNNER);
 
     (root, work, bin)
 }

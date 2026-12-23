@@ -1,12 +1,16 @@
 //! `crewhand run` end to end: the binary with a native config, a scripted model server, a policy hook,
 //! a hook after the answer, a command tool and the JSON output.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+// The one writer of a script that a test runs, shared with the tests of the crate.
+#[path = "../src/testing.rs"]
+mod testing;
+use testing::script;
 
 async fn read_request(socket: &mut tokio::net::TcpStream) -> Value {
     let mut raw = Vec::new();
@@ -55,11 +59,6 @@ async fn model(listener: tokio::net::TcpListener, script: Vec<Value>, bodies: Ar
         socket.write_all(reply.as_bytes()).await.unwrap();
         let _ = socket.shutdown().await;
     }
-}
-
-fn script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
 fn tool_texts(body: &Value) -> Vec<String> {

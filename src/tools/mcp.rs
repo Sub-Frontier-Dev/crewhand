@@ -258,15 +258,7 @@ done
         let dir = std::env::temp_dir().join(format!("crewhand-mcp-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("server");
-        std::fs::write(&script, SERVER).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        // A test thread that forks while the script is open for its write keeps it busy for a moment.
-        for _ in 0..50 {
-            match std::process::Command::new(&script).stdin(Stdio::null()).output() {
-                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(20)),
-                _ => break,
-            }
-        }
+        crate::testing::script(&script, SERVER);
         let server = McpServer { name: "docs".into(), command: vec![script.display().to_string()], timeout_ms: 1000, ..McpServer::default() };
         let client = Client::connect(&server).await.unwrap();
         assert_eq!(client.instructions.as_deref(), Some("Use lookup first."));
