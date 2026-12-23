@@ -5,6 +5,7 @@
 //! Each record is a zstd frame of its own. The frames of a file decode as one text, and a reader
 //! sees each record at once.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -56,6 +57,15 @@ impl Session {
     /// A new session. A helper gets a folder without the `session-` prefix, so that a search for
     /// the session of a worker never finds a helper.
     pub(crate) fn create(sessions: &Path, cwd: &Path, helper: bool) -> Result<Session> {
+        Session::start(sessions, cwd, helper, BTreeMap::new())
+    }
+
+    /// A new session of a worker, with the labels of the config in its head.
+    pub(crate) fn create_labeled(sessions: &Path, cwd: &Path, labels: &BTreeMap<String, String>) -> Result<Session> {
+        Session::start(sessions, cwd, false, labels.clone())
+    }
+
+    fn start(sessions: &Path, cwd: &Path, helper: bool, labels: BTreeMap<String, String>) -> Result<Session> {
         let uuid = uuid::Uuid::new_v4().to_string();
         let id = if helper { uuid.clone() } else { format!("session-{uuid}") };
         let dir = sessions.join(&id);
@@ -70,6 +80,7 @@ impl Session {
             cwd: cwd.to_string_lossy().into_owned(),
             is_seeded: false,
             delegation_depth: u8::from(helper),
+            labels,
         };
         session.line(&head)?;
         Ok(session)
@@ -559,6 +570,22 @@ mod tests {
                         step/end todo/write agent/cwd subagent/catalog compaction/start compaction/summary compaction/end turn/end";
         assert_eq!(kinds, expected.split_whitespace().collect::<Vec<_>>());
         assert!(text.contains(r#""error":{"code":"NO_SERVICE","message":"no"}"#), "{text}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_head_of_the_session_of_a_worker_holds_the_labels_of_the_config() {
+        let root = std::env::temp_dir().join(format!("crewhand-labels-{}", uuid::Uuid::new_v4().simple()));
+        let labels: BTreeMap<String, String> = [("role", "reviewer"), ("run", "r 7")].map(|(name, text)| (name.to_string(), text.to_string())).into();
+        let head = |session: &Session| serde_json::from_str::<Value>(read_text(&root.join(&session.id).join(FILE)).unwrap().lines().next().unwrap()).unwrap();
+        let worker = Session::create_labeled(&root, Path::new("/w"), &labels).unwrap();
+        assert_eq!(head(&worker)["labels"], json!({"role": "reviewer", "run": "r 7"}));
+        let plain = Session::create_labeled(&root, Path::new("/w"), &BTreeMap::new()).unwrap();
+        let helper = Session::create(&root, Path::new("/w"), true).unwrap();
+        assert_eq!((head(&plain).get("labels"), head(&helper).get("labels")), (None, None), "no labels, no field");
+        // A session with labels is read like any other.
+        let (again, replay) = Session::open(&root, &worker.id).unwrap();
+        assert_eq!((again.id.as_str(), replay.next_seq), (worker.id.as_str(), 0));
         std::fs::remove_dir_all(root).unwrap();
     }
 

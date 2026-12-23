@@ -182,7 +182,7 @@ pub(crate) fn agent_for(shared: &Arc<Shared>, begin: Begin, sessions: &Path, cwd
             (agent, Some(input))
         }
         Begin::New(task) => {
-            let mut agent = Agent::new(shared.clone(), Profile::main(&shared.config), Session::create(sessions, cwd, false)?, Vec::new());
+            let mut agent = Agent::new(shared.clone(), Profile::main(&shared.config), Session::create_labeled(sessions, cwd, &shared.config.sessions.labels)?, Vec::new());
             agent.open(task);
             (agent, None)
         }

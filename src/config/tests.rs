@@ -212,6 +212,22 @@ fn relative_paths_start_where_crewhand_started() {
 }
 
 #[test]
+fn the_labels_of_a_session_are_any_names_with_a_text_each() {
+    let config = parse("endpoint: {base_url: 'http://x'}\nagent: {model: m}\nsessions: {labels: {role: reviewer, 'run id': '7'}}").unwrap();
+    let labels: Vec<(&str, &str)> = config.sessions.labels.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    assert_eq!(labels, [("role", "reviewer"), ("run id", "7")]);
+    assert!(parse("endpoint: {base_url: 'http://x'}\nagent: {model: m}").unwrap().sessions.labels.is_empty(), "no label without the setting");
+    let with = |labels: &str| parse(&format!("endpoint: {{base_url: 'http://x'}}\nagent: {{model: m}}\nsessions: {{labels: {labels}}}")).map(|_| ());
+    for nameless in ["{' ': x}", "{'': x}"] {
+        let error = with(nameless).unwrap_err();
+        assert!(format!("{error:#}").contains("sessions.labels has a label without a name"), "{nameless}: {error:#}");
+    }
+    for no_text in ["{role: [a]}", "[role]", "{role: {a: b}}"] {
+        assert!(with(no_text).is_err(), "{no_text}");
+    }
+}
+
+#[test]
 fn the_example_config_is_valid() {
     let c = parse(include_str!("../../examples/crewhand.yaml")).unwrap();
     assert_eq!((c.agent.model.as_str(), c.helpers.roles.len()), ("coder", 1));

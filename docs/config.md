@@ -169,6 +169,7 @@ A skill is a folder with a `SKILL.md` file. The file starts with YAML front matt
 | Field | Default | Meaning |
 |---|---|---|
 | `sessions.dir` | `$XDG_STATE_HOME/crewhand/sessions`, else `~/.local/state/crewhand/sessions` | The folder of the session files. See [sessions](sessions.md). |
+| `sessions.labels` | none | Names with a text each, such as `role: reviewer`. They go into the head of the session file of the worker as they are, so that a reader of the file knows what the session is for. crewhand does not read them, and the sessions of helpers have none. |
 
 ## notes
 

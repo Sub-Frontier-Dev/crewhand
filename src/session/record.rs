@@ -5,6 +5,7 @@
 //! A reader takes a missing field as its default. A record of a kind that this version does not
 //! know, or with a field in another form, does not parse, and a reader leaves it out.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,9 @@ pub(crate) struct Head {
     pub is_seeded: bool,
     /// 0 for the session of a worker, 1 for that of a helper.
     pub delegation_depth: u8,
+    /// The labels that the config gave to the session of the worker. A helper has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -471,6 +471,10 @@ pub struct Sessions {
     /// The folder of the sessions. Default: `$XDG_STATE_HOME/crewhand/sessions`, else
     /// `~/.local/state/crewhand/sessions`.
     pub dir: Option<PathBuf>,
+    /// Names with a text each, which the program that starts the worker gives to its session. They
+    /// stand in the head of the session file as they are, for the readers of the file. crewhand
+    /// does not read them.
+    pub labels: BTreeMap<String, String>,
 }
 
 impl Sessions {
@@ -836,6 +840,9 @@ impl Config {
         self.tool_output.check()?;
         self.limits.check()?;
         self.check_tool_names()?;
+        if self.sessions.labels.keys().any(|name| name.trim().is_empty()) {
+            bail!("sessions.labels has a label without a name. Give each label a name");
+        }
         for hook in &self.hooks {
             if hook.command.is_empty() {
                 bail!("a hook of {:?} has no command", hook.event);
