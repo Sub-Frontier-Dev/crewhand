@@ -2,8 +2,9 @@ name: Release
 
 # A tag v1.2.3 builds the program and the container image of version 1.2.3 and publishes both.
 # A run by hand builds the same and publishes nothing, to try the workflow before a tag.
-# Only a person who may write to the repository can push a tag or start a run by hand. Only the
-# release job gets a token that can write, and only it publishes.
+# Only a person who may write to the repository can push a tag or start a run by hand. The job build
+# makes everything with a token that can only read. The job publish alone gets a token that can write.
+# It runs for a tag only, and it runs no code of the repository.
 on:
   push:
     tags: ["v*"]
@@ -20,13 +21,12 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
-  release:
+  build:
     needs: checks
     # A fixed image, because its C library is the oldest that the released program runs with.
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -67,18 +67,41 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker build --file Containerfile --tag "$image:$VERSION" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$GITHUB_SHA" dist
           [ "$(docker run --rm "$image:$VERSION" --version)" = "crewhand $VERSION" ]
-          echo "image=$image:$VERSION" >>"$GITHUB_ENV"
+          mkdir out
+          docker save --output out/image.tar "$image:$VERSION"
+          cp dist/*.tar.gz dist/*.tar.gz.sha256 out/
+
+      - name: Hand the files to the job publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Take the files of the job build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: out
 
       - name: Publish the release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes dist/*.tar.gz dist/*.tar.gz.sha256
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes out/*.tar.gz out/*.tar.gz.sha256
 
       - name: Push the container image
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
+          docker load --input out/image.tar
           echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
