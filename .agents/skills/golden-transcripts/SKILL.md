@@ -11,7 +11,7 @@ Each test `golden_*` in `src/golden.rs` runs real agents against a scripted mode
 - `sessions`: every record of every session file.
 - `results`: the outcome of each turn, and the answers file of ask_planner.
 
-Times, ids, job ids and the temporary folder are normalized, nothing else. The scenarios start from the config that scratchcrew writes for a worker (`base_config`). So a golden is what a worker of scratchcrew sends and records.
+Times, ids, job ids and the temporary folder are normalized, nothing else. The scenarios start from `base_config` in `src/golden.rs`, a config in the form that an orchestrator writes for a worker. It is not the config that scratchcrew writes: no test here reads that one, and the test scripts of scratchcrew are the check of the real config. So a golden is what a worker with such a config sends and records.
 
 ## A golden fails
 

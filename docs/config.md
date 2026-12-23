@@ -183,7 +183,7 @@ A skill is a folder with a `SKILL.md` file. The file starts with YAML front matt
 | Field | Default | Meaning |
 |---|---|---|
 | `malformed_in_row` | 3 | A tool call whose arguments are not JSON gets a tool error. After this many such answers in a row, the turn ends with the status `malformed`. 0 ends it at the first one. |
-| `turn_timeout_secs` | none | The most seconds of one turn. After that, the turn stops as at SIGTERM. The status is `timed_out`, and the exit status is 124. |
+| `turn_timeout_secs` | none | The most seconds of one turn. After that, the turn stops as at SIGTERM. The status is `timed_out`, and the exit status is 124. Without it, crewhand sets no limit, and the program that starts the worker must hold one. |
 | `command_wait_ms` | 600000 | The most milliseconds that a call of `bash` waits for its command, whatever the call asks for. A command that passes them goes on as a background job, and the model gets the output so far. A lower value gives the model the control back sooner when a command hangs. From 1000 to 600000. |
 
 ## tool_output
