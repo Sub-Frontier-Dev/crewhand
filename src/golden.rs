@@ -270,7 +270,7 @@ fn turn_result(result: Result<String, Stop>) -> Value {
         Ok(text) => json!({"exit": 0, "report": text}),
         Err(Stop::Malformed(text)) => json!({"exit": 1, "error": text}),
         Err(Stop::Failed(e)) => match e.downcast_ref::<crate::llm::Unserved>() {
-            Some(server) => json!({"exit": 1, "error": format!("{e:#}"), "why": server.why, "server": server}),
+            Some(server) => json!({"exit": 1, "error": format!("{e:#}"), "why": server.why, "server": server.server()}),
             None => json!({"exit": 1, "error": format!("{e:#}")}),
         },
     }

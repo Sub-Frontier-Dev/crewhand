@@ -11,6 +11,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub mod run;
 pub mod session;
 
 /// Where the reasoning of a message is: a field of the message, or the thinking parts of its content.

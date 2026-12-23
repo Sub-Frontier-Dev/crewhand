@@ -401,7 +401,7 @@ impl Agent {
             self.sent_len = self.history.len();
             match llm::complete(&shared.client, &endpoint.with_session(&self.session.id), &body).await {
                 Ok(reply) => {
-                    self.usage.add(&reply.usage);
+                    llm::count(&mut self.usage, &reply.usage);
                     self.publish_usage();
                     return Ok(reply);
                 }

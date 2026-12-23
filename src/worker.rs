@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use serde::Serialize;
 
 use crate::agent::{Agent, Profile, Shared, Stop};
 use crate::config::{Config, ResolvedRunner};
@@ -67,54 +66,17 @@ pub enum Start {
     },
 }
 
-/// How the turn ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Completed,
-    /// The model wrote tool calls that are not JSON too often in a row. The session can go on.
-    Malformed,
-    Failed,
-    /// The model server gave no answer in all tries. The session can go on when the server serves again.
-    NoService,
-    /// The model server refused the request for reasons of the account: the key, the credit or the
-    /// plan. The session can go on after a person changed the account.
-    Refused,
-    /// The turn reached `limits.turn_timeout_secs`. The session can go on.
-    TimedOut,
-    /// A signal stopped the worker. The session can go on.
-    Stopped,
+pub use crewhand_protocol::run::{Exit, Outcome, Status};
+
+/// The outcome of a worker that could not start its turn.
+pub fn not_started(error: &anyhow::Error) -> Outcome {
+    Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default(), server: None }
 }
 
-/// The outcome of one turn.
-#[derive(Debug, Serialize)]
-pub struct Outcome {
-    pub status: Status,
-    /// The final answer of the model, empty unless the turn completed.
-    pub report: String,
-    pub error: Option<String>,
-    /// The session of the turn. None if the worker could not start one.
-    pub session_id: Option<String>,
-    pub usage: Totals,
-    /// What the model server said, for the statuses `no_service` and `refused`.
-    pub server: Option<Unserved>,
-}
-
-impl Outcome {
-    /// The outcome of a worker that could not start its turn.
-    pub fn not_started(error: &anyhow::Error) -> Outcome {
-        Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default(), server: None }
-    }
-
-    /// The outcome of a worker that a signal stopped, with its session and tokens so far.
-    pub fn stopped(progress: &Progress) -> Outcome {
-        let error = Some("stopped by a signal".to_string());
-        Outcome { status: Status::Stopped, report: String::new(), error, session_id: progress.session(), usage: progress.usage(), server: None }
-    }
-
-    pub fn session_text(&self) -> &str {
-        self.session_id.as_deref().unwrap_or("(none)")
-    }
+/// The outcome of a worker that a signal stopped, with its session and tokens so far.
+pub fn stopped(progress: &Progress) -> Outcome {
+    let error = Some("stopped by a signal".to_string());
+    Outcome { status: Status::Stopped, report: String::new(), error, session_id: progress.session(), usage: progress.usage(), server: None }
 }
 
 pub(crate) enum Begin {
@@ -219,13 +181,13 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
                 Some(Why::Refused) => Status::Refused,
                 None => Status::Failed,
             };
-            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage, server }
+            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage, server: server.map(|unserved| unserved.server()) }
         }
     }
 }
 
-pub const INTERRUPTED: i32 = 130;
-pub const TERMINATED: i32 = 143;
+pub const INTERRUPTED: i32 = Exit::Interrupted.code();
+pub const TERMINATED: i32 = Exit::Terminated.code();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {

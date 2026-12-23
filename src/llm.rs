@@ -3,8 +3,6 @@
 //! which answers pass, which refuse for reasons of the account, and how long to wait between tries.
 //! The body and the chunks of the answer are in the format of the server, which `wire` owns.
 
-use serde::Serialize;
-
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
@@ -16,28 +14,20 @@ pub(crate) use crewhand_protocol::Why;
 use crate::config::Endpoint;
 use crate::wire::{Chunk, Collector, Lenient, Reply, Usage};
 
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
-pub struct Totals {
-    pub requests: u64,
-    pub input_tokens: u64,
-    pub cached_tokens: u64,
-    pub output_tokens: u64,
-}
+pub(crate) use crewhand_protocol::run::Totals;
 
-impl Totals {
-    pub fn add(&mut self, usage: &Usage) {
-        self.requests += 1;
-        self.input_tokens += usage.input;
-        self.cached_tokens += usage.cached;
-        self.output_tokens += usage.output;
-    }
+/// Adds one request with its tokens to the totals of a worker.
+pub(crate) fn count(totals: &mut Totals, usage: &Usage) {
+    totals.requests += 1;
+    totals.input_tokens += usage.input;
+    totals.cached_tokens += usage.cached;
+    totals.output_tokens += usage.output;
 }
 
 /// The error of a request that the model server did not serve, with what the server said. `worker`
 /// gives each `Why` its own status and puts this into the outcome.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Unserved {
-    #[serde(skip)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Unserved {
     pub why: Why,
     /// The name of the endpoint of the request.
     pub endpoint: String,
@@ -47,8 +37,14 @@ pub struct Unserved {
     pub message: String,
     /// The wait that the server asked for in its last answer.
     pub retry_after_secs: Option<u64>,
-    #[serde(skip)]
     said: String,
+}
+
+impl Unserved {
+    /// What the server said, in the form of the outcome.
+    pub(crate) fn server(&self) -> crewhand_protocol::run::Server {
+        crewhand_protocol::run::Server { endpoint: self.endpoint.clone(), http_status: self.http_status, message: self.message.clone(), retry_after_secs: self.retry_after_secs }
+    }
 }
 
 impl std::fmt::Display for Unserved {

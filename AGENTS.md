@@ -33,7 +33,7 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | Logic | Home |
 |---|---|
 | A setting, its default and its check | `src/config.rs`. A setting is a typed field with a named default. `docs/config.md` describes it. |
-| The native command line and its exit statuses | `src/cli.rs` |
+| The native command line | `src/cli.rs`. The numbers of its exit statuses are `run::Exit` of `crewhand-protocol`. |
 | The start of one worker, its outcome, the signals | `src/worker.rs` |
 | The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs` and `prompt.rs` |
 | A point where other code can act on the loop | `src/hooks/mod.rs`. Command hooks and command tools in `hooks/command.rs`, the built-in notes in `hooks/notes.rs`. |
@@ -41,7 +41,7 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | The connection to the model server: the request, the stream, the retries | `src/llm.rs` |
 | What a request body and an answer hold for each family of servers, and the generic form of a message | `src/wire`: the generic form in `mod.rs`, one file for each family |
 | The session file: the writer, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
-| Data that another program reads or writes, as types: the records of a session file and their words | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
+| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
 | Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
 
 ### Neutral core
