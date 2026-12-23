@@ -49,6 +49,28 @@ pub struct Shared {
     pub gate: Arc<gate::Gate>,
 }
 
+/// One call of an answer on its way through `run_calls`.
+struct Planned {
+    /// The arguments that the call runs with: as written, or with their names put right.
+    args: Value,
+    /// None for a call that was refused before it could run.
+    kind: Option<Tool>,
+    /// The note of the repeat guard.
+    note: Option<String>,
+    /// The harness put the names of the arguments right, so the call runs otherwise than written.
+    fixed: bool,
+    /// The arguments were JSON.
+    parsed: bool,
+    result: Option<Output>,
+}
+
+impl Planned {
+    /// A call that still has to run and only reads.
+    fn reads(&self) -> bool {
+        self.result.is_none() && self.kind.as_ref().is_some_and(|tool| tool.access() == Access::Read)
+    }
+}
+
 enum HelperWait {
     /// No wait: no helper runs, or a notice waits already.
     None,
@@ -488,74 +510,64 @@ impl Agent {
     /// Runs the calls of one answer. Calls that only read run at the same time, the others one
     /// after the other, in their order. The results go into the history in the order of the calls.
     async fn run_calls(&mut self, calls: &[Call], parsed: Vec<Result<Value, serde_json::Error>>) {
-        let count = calls.len();
-        let mut results: Vec<Option<Output>> = vec![None; count];
-        let mut notes: Vec<Option<String>> = vec![None; count];
-        // Each name is parsed once. A call that prepare refuses keeps None.
-        let mut kinds: Vec<Option<Tool>> = vec![None; count];
-        let mut args: Vec<Value> = parsed.iter().map(|p| p.as_ref().map_or(json!({}), Value::clone)).collect();
-        // The calls whose argument names the harness put right, which run otherwise than written.
-        let mut fixed = vec![false; count];
-        for (at, call) in calls.iter().enumerate() {
-            self.session.tool_call(self.turn, self.step, &call.id, &call.name, &call.arguments);
-            if let Err(e) = &parsed[at] {
-                let shown: String = call.arguments.chars().take(300).collect();
-                let text = self.shared.prompts.fill(Text::MalformedCall, &[("error", &e.to_string()), ("arguments", &shown)]);
-                results[at] = Some(Output::refused(text));
-                continue;
-            }
-            match self.prepare(&call.name, &args[at]) {
-                Err(refused) => results[at] = Some(Output::refused(refused)),
-                Ok((tool, note, names)) => {
-                    kinds[at] = Some(tool);
-                    notes[at] = note;
-                    if let Some(names) = names {
-                        (args[at], fixed[at]) = (names, true);
+        let mut planned: Vec<Planned> = calls.iter().zip(parsed).map(|(call, parsed)| self.plan(call, parsed)).collect();
+        // A run of calls that read is one group. Each other call is a group of its own.
+        for group in planned.chunk_by_mut(|a, b| a.reads() && b.reads()) {
+            match group {
+                [one] if !one.reads() => {
+                    if one.result.is_none() {
+                        let tool = one.kind.clone().expect("a prepared call has its kind");
+                        one.result = Some(self.run_changing(&tool, &one.args).await);
+                    }
+                }
+                reading => {
+                    let this = &*self;
+                    let done = futures_util::future::join_all(reading.iter().map(|call| this.run_reading(call.kind.as_ref().expect("a read call has its kind"), &call.args))).await;
+                    for (call, result) in reading.iter_mut().zip(done) {
+                        call.result = Some(result);
                     }
                 }
             }
         }
-        let mut at = 0;
-        while at < count {
-            if results[at].is_some() {
-                at += 1;
-                continue;
-            }
-            let reads = |i: usize| kinds[i].as_ref().is_some_and(|t| t.access() == Access::Read);
-            if reads(at) {
-                let mut end = at;
-                while end < count && results[end].is_none() && reads(end) {
-                    end += 1;
-                }
-                let this = &*self;
-                let done = futures_util::future::join_all((at..end).map(|i| this.run_reading(kinds[i].as_ref().expect("a read call has its kind"), &args[i]))).await;
-                for (offset, result) in done.into_iter().enumerate() {
-                    results[at + offset] = Some(result);
-                }
-                at = end;
-            } else {
-                let tool = kinds[at].clone().expect("a prepared call has its kind");
-                results[at] = Some(self.run_changing(&tool, &args[at]).await);
-                at += 1;
-            }
+        for (call, done) in calls.iter().zip(planned) {
+            self.record(call, done).await;
         }
-        for (at, call) in calls.iter().enumerate() {
-            let mut output = results[at].take().unwrap_or_default();
-            let is_error = output.is_error;
-            let changed = output.changed.take().or_else(|| fixed[at].then(|| args[at].clone()));
-            // The hooks see a refused call too, with ran false: they read the kind of its name.
-            let text = if parsed[at].is_ok() { self.after(&call.name, changed.as_ref().unwrap_or(&args[at]), output).await } else { output.text };
-            let is_read = matches!(kinds[at], Some(Tool::Builtin(Builtin::Read)));
-            let text = match (is_read && !is_error && self.shared.output.note_repeated_reads()).then(|| compact::repeated_read(&self.history, &text)).flatten() {
-                Some(note) => note,
-                None => text,
-            };
-            let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error, changed.as_ref());
-            self.history.push(Held { seq, message: Message::Tool { call_id: call.id.clone(), text } });
-            // The note of the repeat guard comes as a message after the results of this step.
-            if let Some(note) = notes[at].take() {
-                self.pending.push(note);
+    }
+
+    /// Writes the call to the session and prepares it. A call that cannot run has its refusal as its result.
+    fn plan(&mut self, call: &Call, parsed: Result<Value, serde_json::Error>) -> Planned {
+        self.session.tool_call(self.turn, self.step, &call.id, &call.name, &call.arguments);
+        let refused = |args, parsed, text| Planned { args, kind: None, note: None, fixed: false, parsed, result: Some(Output::refused(text)) };
+        let args = match parsed {
+            Ok(args) => args,
+            Err(e) => {
+                let shown: String = call.arguments.chars().take(300).collect();
+                return refused(json!({}), false, self.shared.prompts.fill(Text::MalformedCall, &[("error", &e.to_string()), ("arguments", &shown)]));
             }
+        };
+        match self.prepare(&call.name, &args) {
+            Err(text) => refused(args, true, text),
+            Ok((tool, note, names)) => Planned { fixed: names.is_some(), args: names.unwrap_or(args), kind: Some(tool), note, parsed: true, result: None },
+        }
+    }
+
+    /// Gives the result of a call to the hooks, the session and the history.
+    async fn record(&mut self, call: &Call, mut done: Planned) {
+        let mut output = done.result.take().unwrap_or_default();
+        let is_error = output.is_error;
+        let changed = output.changed.take().or_else(|| done.fixed.then(|| done.args.clone()));
+        // The hooks see a refused call too, with ran false: they read the kind of its name.
+        let text = if done.parsed { self.after(&call.name, changed.as_ref().unwrap_or(&done.args), output).await } else { output.text };
+        let is_read = matches!(done.kind, Some(Tool::Builtin(Builtin::Read)));
+        let text = match (is_read && !is_error && self.shared.output.note_repeated_reads()).then(|| compact::repeated_read(&self.history, &text)).flatten() {
+            Some(note) => note,
+            None => text,
+        };
+        let seq = self.session.tool_result(self.turn, self.step, &call.id, &text, is_error, changed.as_ref());
+        self.history.push(Held { seq, message: Message::Tool { call_id: call.id.clone(), text } });
+        // The note of the repeat guard comes as a message after the results of this step.
+        if let Some(note) = done.note {
+            self.pending.push(note);
         }
     }
 
