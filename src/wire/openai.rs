@@ -83,6 +83,10 @@ struct Body<'a> {
     max_completion_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
+    /// The thinking budget under the name that the endpoint gives it, and the extra fields of the
+    /// endpoint. They come last, so that an extra field replaces a field above with its name.
+    #[serde(flatten)]
+    more: serde_json::Map<String, Value>,
 }
 
 #[derive(Serialize)]
@@ -101,6 +105,14 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
         (None, Store::Sent) => true,
         (None, Store::Refused) => false,
     };
+    let mut more = serde_json::Map::new();
+    if let (Some(level), Some(thinking)) = (level, &endpoint.thinking_budget)
+        && let Some(budget) = thinking.by_effort.get(level).copied()
+    {
+        let budget = most.map_or(budget, |m| budget.min(m.saturating_sub(1024).max(1)));
+        more.insert(thinking.field.clone(), json!(budget));
+    }
+    more.extend(endpoint.extra_body.clone());
     let body = Body {
         model: &request.choice.model,
         messages: request.messages.iter().map(|m| message(m, placement)).collect(),
@@ -110,18 +122,9 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
         tools: request.tools,
         max_completion_tokens: most,
         reasoning_effort: level.and_then(|level| effort_word(family, model, level)),
+        more,
     };
-    let mut body = serde_json::to_value(body).expect("a body of strings, numbers and JSON values serializes");
-    if let (Some(level), Some(thinking)) = (level, &endpoint.thinking_budget)
-        && let Some(budget) = thinking.by_effort.get(level).copied()
-    {
-        let budget = most.map_or(budget, |m| budget.min(m.saturating_sub(1024).max(1)));
-        body[thinking.field.as_str()] = json!(budget);
-    }
-    for (key, value) in &endpoint.extra_body {
-        body[key.as_str()] = value.clone();
-    }
-    body
+    serde_json::to_value(body).expect("a body of strings, numbers and JSON values serializes")
 }
 
 /// The word of `reasoning_effort` for a thinking level. The table of the model wins over that of

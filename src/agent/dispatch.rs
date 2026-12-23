@@ -127,14 +127,14 @@ impl Agent {
     async fn resources(&self, args: &Value, method: &str, uri: Option<&Value>) -> anyhow::Result<String> {
         let wanted = args["server"].as_str().unwrap_or("");
         let client = self.shared.mcp.iter().find(|c| c.name == wanted).ok_or_else(|| anyhow!("no MCP server \"{wanted}\""))?;
-        let mut params = json!({});
+        let mut params = serde_json::Map::new();
         if let Some(cursor) = args["cursor"].as_str() {
-            params["cursor"] = json!(cursor);
+            params.insert("cursor".into(), json!(cursor));
         }
         if let Some(uri) = uri {
-            params["uri"] = uri.clone();
+            params.insert("uri".into(), uri.clone());
         }
-        client.resource_request(method, params).await
+        client.resource_request(method, Value::Object(params)).await
     }
 
     pub(super) async fn run_changing(&mut self, tool: &Tool, args: &Value) -> Output {
