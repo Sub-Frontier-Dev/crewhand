@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::config::{Choice, Endpoint, Model};
 
-pub use openai::Chunk;
+pub(crate) use openai::Chunk;
 
 /// The family of a model server: the form of its request body and of its answers.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -92,7 +92,7 @@ fn word(value: impl Serialize) -> String {
 
 /// One message of a conversation.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Message {
+pub(crate) enum Message {
     System(String),
     /// A message in the user role. Each image is a data URL, and it follows the text.
     User {
@@ -107,20 +107,20 @@ pub enum Message {
 }
 
 impl Message {
-    pub fn user(text: impl Into<String>) -> Message {
+    pub(crate) fn user(text: impl Into<String>) -> Message {
         Message::User { text: text.into(), images: Vec::new() }
     }
 
     /// The message as the default format sends it, with its reasoning in the form that its server
     /// used. The compaction measures this text.
-    pub fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         openai::recorded(self)
     }
 }
 
 /// An answer of the model, as it goes back to the server in later requests.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Answer {
+pub(crate) struct Answer {
     pub text: String,
     pub reasoning: Option<Reasoning>,
     pub calls: Vec<Call>,
@@ -128,14 +128,14 @@ pub struct Answer {
 
 impl Answer {
     /// The answer of `reply`, with the calls and the arguments that go back to the server.
-    pub fn of(reply: &Reply, arguments: &[String]) -> Answer {
+    pub(crate) fn of(reply: &Reply, arguments: &[String]) -> Answer {
         let calls = reply.calls.iter().zip(arguments).map(|(call, arguments)| Call { arguments: arguments.clone(), ..call.clone() }).collect();
         Answer { text: reply.text.clone(), reasoning: Reasoning::of(&reply.reasoning, reply.reasoning_form), calls }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Reasoning {
+pub(crate) struct Reasoning {
     pub text: String,
     /// The form that the server used, or none when the answer marked none, such as the record of
     /// an older session. It goes back in the same form, unless the family or the model names one.
@@ -144,7 +144,7 @@ pub struct Reasoning {
 
 impl Reasoning {
     /// The reasoning of a text, or none for an empty one.
-    pub fn of(text: &str, form: Option<ReasoningForm>) -> Option<Reasoning> {
+    pub(crate) fn of(text: &str, form: Option<ReasoningForm>) -> Option<Reasoning> {
         (!text.is_empty()).then(|| Reasoning { text: text.to_string(), form })
     }
 }
@@ -171,7 +171,7 @@ impl ReasoningForm {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Call {
+pub(crate) struct Call {
     pub id: String,
     pub name: String,
     pub arguments: String,
@@ -196,7 +196,7 @@ impl Usage {
 
 /// One answer of the server, read from its stream or from its whole body.
 #[derive(Clone, Debug, Default)]
-pub struct Reply {
+pub(crate) struct Reply {
     pub reasoning: String,
     /// The form that the server used for the reasoning. None when it used none.
     pub reasoning_form: Option<ReasoningForm>,
@@ -211,19 +211,19 @@ pub struct Reply {
 /// name of the model that an alias of the request stands for, and a router names the provider that
 /// it chose. Each is None when the server does not name it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Served {
+pub(crate) struct Served {
     pub model: Option<String>,
     pub provider: Option<String>,
 }
 
 impl Reply {
-    pub fn cut_at_limit(&self) -> bool {
+    pub(crate) fn cut_at_limit(&self) -> bool {
         self.finish == "length"
     }
 }
 
 /// What a request asks, before a format puts it into a body.
-pub struct Request<'a> {
+pub(crate) struct Request<'a> {
     pub endpoint: &'a Endpoint,
     pub model: &'a Model,
     pub choice: &'a Choice,
@@ -235,23 +235,23 @@ pub struct Request<'a> {
 
 impl Request<'_> {
     /// The body in the wire format of the endpoint.
-    pub fn body(&self) -> Value {
+    pub(crate) fn body(&self) -> Value {
         openai::body(self, self.endpoint.wire.family())
     }
 }
 
 /// A body that asks for an answer without tool calls.
-pub fn without_tool_calls(body: &mut Value) {
+pub(crate) fn without_tool_calls(body: &mut Value) {
     body["tool_choice"] = json!("none");
 }
 
 /// The most tool calls of one answer. The index of a call comes from the server, and each index
 /// up to the highest one takes a place in the answer, so the server must not choose it freely.
-pub const MOST_CALLS: usize = 256;
+pub(crate) const MOST_CALLS: usize = 256;
 
 /// An answer that the collector does not take, because it breaks a limit of the harness.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Broken {
+pub(crate) enum Broken {
     /// A tool call at a place past `MOST_CALLS`.
     CallIndex(usize),
 }
@@ -266,13 +266,13 @@ impl std::fmt::Display for Broken {
 
 /// The answer that the chunks of a stream make, one after the other.
 #[derive(Default)]
-pub struct Collector {
+pub(crate) struct Collector {
     reply: Reply,
 }
 
 impl Collector {
     /// Takes one chunk. After an error the answer is not complete, and the request has failed.
-    pub fn add(&mut self, chunk: Chunk) -> Result<(), Broken> {
+    pub(crate) fn add(&mut self, chunk: Chunk) -> Result<(), Broken> {
         chunk.read_into(self)
     }
 
@@ -310,7 +310,7 @@ impl Collector {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Reply {
+    pub(crate) fn finish(mut self) -> Reply {
         self.reply.calls.retain(|c| !c.name.is_empty());
         for (n, call) in self.reply.calls.iter_mut().enumerate() {
             if call.id.is_empty() {

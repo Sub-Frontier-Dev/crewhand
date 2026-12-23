@@ -268,7 +268,7 @@ impl Unserved {
 
 /// One request with the retries of `endpoint.retry`. An error of the kind `Unserved` says that the
 /// server did not serve it: no answer in all tries, or a refusal for reasons of the account.
-pub async fn complete(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Result<Reply> {
+pub(crate) async fn complete(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Result<Reply> {
     let retry = &endpoint.retry;
     let (mut delay, cap) = (Duration::from_millis(retry.first_delay_ms.max(100)), Duration::from_millis(retry.max_server_wait_ms));
     let mut tries = 0;

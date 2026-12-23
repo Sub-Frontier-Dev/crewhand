@@ -22,14 +22,14 @@ use crate::tools::{self, Skill, bash, mcp};
 use crate::wire::{self, Call, Message, Reply};
 
 mod dispatch;
-pub mod gate;
+pub(crate) mod gate;
 mod helpers;
 mod prompt;
 
 use dispatch::Output;
 use prompt::instructions;
 
-pub struct Shared {
+pub(crate) struct Shared {
     pub config: Config,
     pub client: reqwest::Client,
     pub mcp: Vec<Arc<mcp::Client>>,
@@ -80,7 +80,7 @@ enum HelperWait {
 
 type Parsed = Vec<Result<Value, serde_json::Error>>;
 
-pub enum Stop {
+pub(crate) enum Stop {
     /// The model wrote tool calls whose arguments are not JSON in more answers in a row than
     /// `limits.malformed_in_row` allows. The text starts with `MALFORMED_RESPONSE`, which a caller
     /// can look for to continue the session.
@@ -97,7 +97,7 @@ struct HelperHandle {
     running: Arc<AtomicBool>,
 }
 
-pub struct Agent {
+pub(crate) struct Agent {
     shared: Arc<Shared>,
     helper: bool,
     choice: Choice,
@@ -148,7 +148,7 @@ fn check_call(tool: &Tool, schema: &Value, args: &Value) -> Result<(), String> {
     }
 }
 
-pub struct Profile {
+pub(crate) struct Profile {
     pub helper: bool,
     pub choice: Choice,
     pub persona: String,
@@ -158,13 +158,13 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn main(config: &Config) -> Profile {
+    pub(crate) fn main(config: &Config) -> Profile {
         Profile { helper: false, choice: config.agent.choice(), persona: config.agent.persona.clone(), hidden: Vec::new(), skill_dirs: config.agent.skill_dirs.clone() }
     }
 }
 
 impl Agent {
-    pub fn new(shared: Arc<Shared>, profile: Profile, session: Session, history: Vec<Held>) -> Agent {
+    pub(crate) fn new(shared: Arc<Shared>, profile: Profile, session: Session, history: Vec<Held>) -> Agent {
         let Profile { helper, choice, persona, hidden, skill_dirs } = profile;
         let s = &shared.config;
         let folders = tools::skill_folders(shared.git_root.as_deref().unwrap_or(&shared.cwd), &s.skills, &skill_dirs);
@@ -223,7 +223,7 @@ impl Agent {
         }
     }
 
-    pub fn report_to(&mut self, progress: Arc<crate::worker::Progress>) {
+    pub(crate) fn report_to(&mut self, progress: Arc<crate::worker::Progress>) {
         self.progress = Some(progress);
     }
 
@@ -233,14 +233,14 @@ impl Agent {
         }
     }
 
-    pub fn set_last_prompt(&mut self, tokens: u64) {
+    pub(crate) fn set_last_prompt(&mut self, tokens: u64) {
         self.last_prompt = tokens;
         self.sent_len = self.history.len();
     }
 
     /// The folder of a continued session. A folder that is gone or outside the work folder is not
     /// taken.
-    pub fn set_cwd(&mut self, folder: &str) {
+    pub(crate) fn set_cwd(&mut self, folder: &str) {
         // The path comes from a file: a ".." or a link must not lead out of the work folder.
         if let Ok(path) = PathBuf::from(folder).canonicalize()
             && path.is_dir()
@@ -258,7 +258,7 @@ impl Agent {
         self.history.push(Held { seq, message: Message::user(text) });
     }
 
-    pub fn open(&mut self, task: String) {
+    pub(crate) fn open(&mut self, task: String) {
         let system = self.system_prompt();
         self.session.system_message(&system);
         self.push_user(task, Source::User);
@@ -358,7 +358,7 @@ impl Agent {
         self.tools.iter().map(|t| json!({"type": "function", "function": t})).collect()
     }
 
-    pub async fn run_turn(&mut self, input: Option<String>) -> Result<String, Stop> {
+    pub(crate) async fn run_turn(&mut self, input: Option<String>) -> Result<String, Stop> {
         self.turn += 1;
         self.session.turn_start(self.turn);
         if let Some(text) = input {
@@ -604,12 +604,12 @@ impl Agent {
         self.hooks.after_tool(&call, output.text, output.is_error, output.ran, &facts).await
     }
 
-    pub async fn run_start(&mut self) {
+    pub(crate) async fn run_start(&mut self) {
         let run = hooks::Run { cwd: &self.cwd, session_id: &self.session.id };
         self.hooks.run_start(&run).await;
     }
 
-    pub async fn run_end(&mut self, ended: &hooks::Ended<'_>) {
+    pub(crate) async fn run_end(&mut self, ended: &hooks::Ended<'_>) {
         let run = hooks::Run { cwd: &self.cwd, session_id: &self.session.id };
         self.hooks.run_end(&run, ended).await;
     }

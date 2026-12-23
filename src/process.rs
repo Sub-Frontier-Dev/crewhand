@@ -25,19 +25,19 @@ pub(crate) fn signal(group: i32, signal: i32) {
     }
 }
 
-pub fn register(group: i32) {
+pub(crate) fn register(group: i32) {
     if group > 1 {
         crate::lock(&GROUPS).get_or_insert_with(HashSet::new).insert(group);
     }
 }
 
-pub fn unregister(group: i32) {
+pub(crate) fn unregister(group: i32) {
     if let Some(groups) = crate::lock(&GROUPS).as_mut() {
         groups.remove(&group);
     }
 }
 
-pub fn stop_all() {
+pub(crate) fn stop_all() {
     let groups: Vec<i32> = crate::lock(&GROUPS).as_ref().map(|g| g.iter().copied().collect()).unwrap_or_default();
     if groups.is_empty() {
         return;
@@ -52,19 +52,19 @@ pub fn stop_all() {
 }
 
 /// A running process group. Dropped before `done`, it stops the group.
-pub struct Group {
+pub(crate) struct Group {
     id: i32,
     done: bool,
 }
 
 impl Group {
-    pub fn new(id: i32) -> Group {
+    pub(crate) fn new(id: i32) -> Group {
         register(id);
         Group { id, done: false }
     }
 
     /// The child ended by itself: no stop at the drop.
-    pub fn done(&mut self) {
+    pub(crate) fn done(&mut self) {
         self.done = true;
         unregister(self.id);
     }
@@ -86,7 +86,7 @@ impl Drop for Group {
 }
 
 #[derive(Debug, Default)]
-pub struct Output {
+pub(crate) struct Output {
     /// The exit code, or None after a signal or the time limit.
     pub code: Option<i32>,
     pub stdout: String,
@@ -97,7 +97,7 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn success(&self) -> bool {
+    pub(crate) fn success(&self) -> bool {
         self.code == Some(0)
     }
 }
@@ -120,7 +120,7 @@ async fn read_most(pipe: Option<impl tokio::io::AsyncRead + Unpin>, most: usize)
     (kept, cut)
 }
 
-pub async fn run(mut command: tokio::process::Command, input: Option<Vec<u8>>, limit: Duration, most: usize) -> std::io::Result<Output> {
+pub(crate) async fn run(mut command: tokio::process::Command, input: Option<Vec<u8>>, limit: Duration, most: usize) -> std::io::Result<Output> {
     command
         .process_group(0)
         .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })

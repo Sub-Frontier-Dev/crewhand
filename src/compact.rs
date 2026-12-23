@@ -10,22 +10,22 @@ use crate::session::{Held, Session};
 use crate::wire::{self, Message, Reply};
 
 /// The longest tool result that stays whole, and the parts of a longer one that stay.
-pub const PRUNE_ABOVE: usize = 8192;
+pub(crate) const PRUNE_ABOVE: usize = 8192;
 const PRUNE_HEAD: usize = 4096;
 const PRUNE_TAIL: usize = 1024;
-pub const PRUNE_MARKER: &str = "\n\n[... tool result middle pruned ...]\n\n";
+pub(crate) const PRUNE_MARKER: &str = "\n\n[... tool result middle pruned ...]\n\n";
 
 const THRESHOLD_RATIO: f64 = 0.8;
 const RETAIN_RATIO: f64 = 0.16;
 
-pub const SUMMARY_OPEN: &str = "<compacted-summary>";
-pub const SUMMARY_CLOSE: &str = "</compacted-summary>";
+pub(crate) const SUMMARY_OPEN: &str = "<compacted-summary>";
+pub(crate) const SUMMARY_CLOSE: &str = "</compacted-summary>";
 
-pub fn checkpoint(prompts: &Prompts, summary: &str) -> String {
+pub(crate) fn checkpoint(prompts: &Prompts, summary: &str) -> String {
     format!("{}\n\n{SUMMARY_OPEN}\n{}\n{SUMMARY_CLOSE}", prompts.get(Text::CompactionPreamble), summary.trim())
 }
 
-pub fn prune(text: &str) -> Option<String> {
+pub(crate) fn prune(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= PRUNE_ABOVE {
         return None;
@@ -36,14 +36,14 @@ pub fn prune(text: &str) -> Option<String> {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Spec {
+pub(crate) struct Spec {
     pub threshold: u64,
     pub retain: u64,
 }
 
 /// The threshold is the smaller of 80% of the window and the window less the reserved answer and
 /// the headroom. 16% of the message budget stays.
-pub fn spec(window: u64, reserved: u64, headroom: u64) -> Spec {
+pub(crate) fn spec(window: u64, reserved: u64, headroom: u64) -> Spec {
     let budget = window.saturating_sub(reserved);
     let pressure = budget.saturating_sub(headroom).max(1);
     let threshold = crate::whole(window as f64 * THRESHOLD_RATIO).min(pressure);
@@ -52,14 +52,14 @@ pub fn spec(window: u64, reserved: u64, headroom: u64) -> Spec {
 }
 
 /// A rough count of tokens: four characters each.
-pub fn estimate(messages: &[Held]) -> u64 {
+pub(crate) fn estimate(messages: &[Held]) -> u64 {
     messages.iter().map(|h| h.message.json().to_string().len() as u64 / 4).sum()
 }
 
 /// The first message that stays: the newest messages up to `retain` tokens, starting at a user or
 /// an assistant message, so that each tool result keeps its call. A long tool result counts as
 /// pruned, as the kept messages are pruned after the summary.
-pub fn first_kept(history: &[Held], retain: u64) -> usize {
+pub(crate) fn first_kept(history: &[Held], retain: u64) -> usize {
     let mut at = history.len();
     let mut sum = 0;
     for held in history.iter().rev() {
@@ -78,12 +78,12 @@ pub fn first_kept(history: &[Held], retain: u64) -> usize {
 }
 
 #[cfg(test)]
-pub fn is_summary_request(body: &Value) -> bool {
+pub(crate) fn is_summary_request(body: &Value) -> bool {
     let last = body["messages"].as_array().and_then(|m| m.last());
     last.is_some_and(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| c.starts_with(Text::CompactionRequest.default_text())))
 }
 
-pub fn is_overflow(error: &str) -> bool {
+pub(crate) fn is_overflow(error: &str) -> bool {
     let e = error.to_lowercase();
     OVERFLOW_SIGNS.iter().any(|sign| e.contains(sign))
 }
@@ -114,7 +114,7 @@ const LEAST_REPEAT_CHARS: usize = 1024;
 /// The note for a `read` whose text an earlier answer of the conversation still holds, word for word.
 /// The text is the same only if the call names the same lines and the file has not changed. A call
 /// that already got this note gets the text, so the model can ask for it again.
-pub fn repeated_read(history: &[Held], text: &str) -> Option<String> {
+pub(crate) fn repeated_read(history: &[Held], text: &str) -> Option<String> {
     if text.len() < LEAST_REPEAT_CHARS {
         return None;
     }
@@ -134,7 +134,7 @@ fn tool_text(message: &Message) -> Option<&str> {
     }
 }
 
-pub struct History<'a> {
+pub(crate) struct History<'a> {
     pub messages: &'a mut Vec<Held>,
     pub session: &'a mut Session,
     pub last_prompt: &'a mut u64,
@@ -146,7 +146,7 @@ pub struct History<'a> {
 
 /// The model of the summary, with the compaction policy of the model:
 /// (headroom tokens, max tokens of the summary).
-pub struct Model<'a> {
+pub(crate) struct Model<'a> {
     pub endpoint: &'a Endpoint,
     pub client: &'a reqwest::Client,
     pub choice: &'a Choice,
@@ -157,7 +157,7 @@ pub struct Model<'a> {
 }
 
 impl Model<'_> {
-    pub fn spec(&self) -> Spec {
+    pub(crate) fn spec(&self) -> Spec {
         match self.end_above {
             Some(threshold) => end_spec(threshold),
             None => spec(self.entry.context_window, self.entry.max_tokens.unwrap_or(4096), self.policy.0),
@@ -166,18 +166,18 @@ impl Model<'_> {
 }
 
 /// The compaction at the end of a turn keeps the newest quarter of its threshold as it is.
-pub fn end_spec(threshold: u64) -> Spec {
+pub(crate) fn end_spec(threshold: u64) -> Spec {
     Spec { threshold, retain: threshold / 4 }
 }
 
 /// The estimated tokens of the next request, if they pass the threshold, or with `force`.
-pub fn due(history: &[Held], sent_len: usize, last_prompt: u64, spec: &Spec, force: bool) -> Option<u64> {
+pub(crate) fn due(history: &[Held], sent_len: usize, last_prompt: u64, spec: &Spec, force: bool) -> Option<u64> {
     let measure = last_prompt + estimate(history.get(sent_len..).unwrap_or_default());
     (force || (last_prompt != 0 && measure >= spec.threshold)).then_some(measure)
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     Pruned,
     /// This summary replaced the older messages. The facts of the session follow it again.
     Summarized(String),
@@ -204,7 +204,7 @@ fn prunable(messages: &[Held]) -> u64 {
 /// summary if it is not. A summary goes first and only the kept messages are pruned after it,
 /// because pruning changes the history and a summary request after it would miss the prompt cache
 /// of the server. Only a request that the server refused as too long prunes everything first.
-pub fn prune_or_cut(h: &mut History<'_>, spec: &Spec, measure: u64, force: bool) -> Option<usize> {
+pub(crate) fn prune_or_cut(h: &mut History<'_>, spec: &Spec, measure: u64, force: bool) -> Option<usize> {
     if force || measure.saturating_sub(prunable(h.messages)) < spec.threshold {
         prune_from(h, 0);
         if !force {
@@ -221,7 +221,7 @@ pub fn prune_or_cut(h: &mut History<'_>, spec: &Spec, measure: u64, force: bool)
 
 /// Replaces the messages before `cut` with a summary. `instructions` go after the request for the
 /// summary.
-pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, system: String, tools: Vec<Value>, instructions: Option<String>) -> anyhow::Result<Outcome> {
+pub(crate) async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, system: String, tools: Vec<Value>, instructions: Option<String>) -> anyhow::Result<Outcome> {
     let id = uuid::Uuid::new_v4().to_string();
     h.session.compaction_start(&id, h.turn);
     let mut messages = vec![Message::System(system)];

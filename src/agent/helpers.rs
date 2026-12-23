@@ -76,7 +76,7 @@ impl Agent {
 
     /// The helpers of a continued session, from its records. Each one waits for a message. A
     /// helper whose session cannot be read is left out, with a warning.
-    pub fn restore_helpers(&mut self, records: &[Value]) {
+    pub(crate) fn restore_helpers(&mut self, records: &[Value]) {
         for record in records {
             let (Some(child), Some(name), Some(tool)) = (record["childId"].as_str(), record["name"].as_str(), record["tool"].as_str()) else { continue };
             let restored = Session::open(&self.shared.sessions, child).and_then(|(session, replay)| {
