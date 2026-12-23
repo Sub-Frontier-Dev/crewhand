@@ -1,7 +1,10 @@
 [workspace]
-members = [".", "crewhand-protocol"]
+members = ["crewhand-protocol"]
 # A cargo command without a package name covers both crates.
 default-members = [".", "crewhand-protocol"]
+# A git work tree of another commit below the build folder is no part of this workspace. The root
+# crate is a member by itself: a "." in `members` would make each folder below a member and void this.
+exclude = ["target"]
 
 # What the crates of the workspace have in common. The version is the version of a release.
 [workspace.package]
