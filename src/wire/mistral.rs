@@ -250,15 +250,15 @@ mod tests {
 
     #[test]
     fn mistral_refuses_a_reasoning_field_and_takes_thinking_parts() {
-        assert!(Wire::Mistral.check_reasoning_field(None).is_ok() && Wire::Mistral.check_reasoning_field(Some(ReasoningForm::Thinking)).is_ok());
+        assert!(crate::wire::check_reasoning_field(Wire::Mistral, None).is_ok() && crate::wire::check_reasoning_field(Wire::Mistral, Some(ReasoningForm::Thinking)).is_ok());
         for field in [ReasoningForm::ReasoningContent, ReasoningForm::Reasoning, ReasoningForm::ReasoningText] {
-            let error = Wire::Mistral.check_reasoning_field(Some(field)).unwrap_err().to_string();
+            let error = crate::wire::check_reasoning_field(Wire::Mistral, Some(field)).unwrap_err().to_string();
             assert!(error.contains("reasoning_field") && error.contains("thinking"), "{error}");
-            assert!(Wire::OpenAi.check_reasoning_field(Some(field)).is_ok());
+            assert!(crate::wire::check_reasoning_field(Wire::OpenAi, Some(field)).is_ok());
         }
-        let error = Wire::Mistral.check_send_store(Some(true)).unwrap_err().to_string();
+        let error = crate::wire::check_send_store(Wire::Mistral, Some(true)).unwrap_err().to_string();
         assert!(error.contains("refuses the field store"), "{error}");
-        assert!(Wire::Mistral.check_send_store(Some(false)).is_ok() && Wire::Mistral.check_send_store(None).is_ok());
-        assert!(Wire::OpenAi.check_send_store(Some(true)).is_ok());
+        assert!(crate::wire::check_send_store(Wire::Mistral, Some(false)).is_ok() && crate::wire::check_send_store(Wire::Mistral, None).is_ok());
+        assert!(crate::wire::check_send_store(Wire::OpenAi, Some(true)).is_ok());
     }
 }

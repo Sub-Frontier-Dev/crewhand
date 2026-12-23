@@ -165,7 +165,7 @@ fn server_message(text: &str) -> String {
 
 async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Result<Reply, Failure> {
     let mut request = client.post(format!("{}/chat/completions", endpoint.base_url.trim_end_matches('/'))).json(body);
-    if let Some(key) = endpoint.bearer() {
+    if let Some(key) = crate::config::bearer(endpoint) {
         request = request.bearer_auth(key);
     }
     for (name, value) in &endpoint.headers {

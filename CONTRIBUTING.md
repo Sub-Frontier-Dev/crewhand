@@ -20,7 +20,7 @@ A change of the dependencies must also pass `cargo deny check`, from [cargo-deny
 ## How the code is laid out
 
 - `src/cli.rs`: the command line.
-- `src/config.rs`: every setting, its default and its check.
+- `crewhand-protocol/src/config.rs`: every setting and its default. `src/config.rs`: the reading of a config and its checks.
 - `src/worker.rs` and `src/agent/`: the start of a worker and the loop of an agent.
 - `src/tools/`: the built-in tools, with one table of them in `kind.rs`.
 - `src/hooks/`: the points where other code can act on the loop.

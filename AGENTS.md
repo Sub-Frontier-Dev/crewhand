@@ -32,7 +32,8 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 
 | Logic | Home |
 |---|---|
-| A setting, its default and its check | `src/config.rs`. A setting is a typed field with a named default. `docs/config.md` describes it. |
+| A setting and its default | `crewhand-protocol/src/config.rs`. A setting is a typed field with a named default. `docs/config.md` describes it. |
+| The check of a config, the reading of its files, and what a setting needs from the environment | `src/config.rs`, as functions that take the types of the crate |
 | The native command line | `src/cli.rs`. The numbers of its exit statuses are `run::Exit` of `crewhand-protocol`. |
 | The start of one worker, its outcome, the signals | `src/worker.rs` |
 | The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs` and `prompt.rs` |
@@ -41,7 +42,7 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | The connection to the model server: the request, the stream, the retries | `src/llm.rs` |
 | What a request body and an answer hold for each family of servers, and the generic form of a message | `src/wire`: the generic form in `mod.rs`, one file for each family |
 | The session file: the writer, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
-| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses, the input and the answers of hooks and command tools | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
+| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses, the input and the answers of hooks and command tools, the settings of a config file | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
 | Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
 
 ### Neutral core
@@ -75,7 +76,7 @@ A limit is a trigger to rethink the design before you add code. It is not a targ
 
 - A check that guards the files, the sandbox or a limit fails closed. A missing, unknown or unreadable value gives the safe answer. A `before_tool` hook that fails denies the call. `auto` as the sandbox runner runs no command when bwrap does not work.
 - A hook that only adds text fails open, with a warning on standard error.
-- A missing setting gets a finite default, as a named value in `src/config.rs`. The one exception is `limits.turn_timeout_secs`. Without it, crewhand sets no time limit for a turn, because the program that starts the worker holds that limit.
+- A missing setting gets a finite default, as a named value in `crewhand-protocol/src/config.rs`. The one exception is `limits.turn_timeout_secs`. Without it, crewhand sets no time limit for a turn, because the program that starts the worker holds that limit.
 
 ## Fixing bugs
 

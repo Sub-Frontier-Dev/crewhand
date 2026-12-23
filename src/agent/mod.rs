@@ -306,7 +306,7 @@ impl Agent {
         let entry = self.shared.config.model(&self.choice.model);
         let policy = self.policy();
         let shared = self.shared.clone();
-        let endpoint = shared.config.endpoint_for(&self.choice.model).with_session(&self.session.id);
+        let endpoint = crate::config::with_session(shared.config.endpoint_for(&self.choice.model), &self.session.id);
         let choice = self.choice.clone();
         let model = compact::Model { endpoint: &endpoint, client: &shared.client, choice: &choice, entry: &entry, policy, prompts: &shared.prompts, end_above };
         let spec = model.spec();
@@ -399,7 +399,7 @@ impl Agent {
             let body = wire::Request { endpoint, model: &model, choice: &self.choice, messages: &messages, tools: &tools, max_tokens: None }.body();
             drop(messages);
             self.sent_len = self.history.len();
-            match llm::complete(&shared.client, &endpoint.with_session(&self.session.id), &body).await {
+            match llm::complete(&shared.client, &crate::config::with_session(endpoint, &self.session.id), &body).await {
                 Ok(reply) => {
                     llm::count(&mut self.usage, &reply.usage);
                     self.publish_usage();

@@ -21,7 +21,7 @@ use super::output::{Kept, Store};
 /// a file of the store once it passes `tool_output.inline_bytes`, which is never more than this.
 const KEEP: usize = crate::config::MOST_INLINE_BYTES;
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-pub const MAX_TIMEOUT_MS: u64 = 600_000;
+pub const MAX_TIMEOUT_MS: u64 = crate::config::MOST_COMMAND_WAIT_MS;
 
 struct Tail {
     strip: super::ansi::Strip,
