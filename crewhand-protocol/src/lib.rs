@@ -11,6 +11,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub mod hooks;
 pub mod run;
 pub mod session;
 

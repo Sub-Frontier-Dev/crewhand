@@ -637,34 +637,7 @@ impl ToolOutput {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum HookEvent {
-    /// Right before a tool call runs. The hook allows or denies it.
-    BeforeTool,
-    /// After a tool call. The hook can add a note to the result.
-    AfterTool,
-    /// After an answer without tool calls. The hook can send a message, and the agent goes on.
-    AfterAnswer,
-    /// Before the first request of a run of the main agent. The hook only hears of it.
-    RunStart,
-    /// After the turn of the main agent ended, with its status and its final text.
-    RunEnd,
-    /// Before a summary replaces the older messages. The hook can add instructions for the summary.
-    BeforeCompact,
-    /// After a summary replaced the older messages. The hook can add a message after it.
-    AfterCompact,
-}
-
-impl HookEvent {
-    /// The event concerns one tool call, so that a list of tools can choose the calls of a hook.
-    pub fn has_tool(self) -> bool {
-        match self {
-            HookEvent::BeforeTool | HookEvent::AfterTool => true,
-            HookEvent::AfterAnswer | HookEvent::RunStart | HookEvent::RunEnd | HookEvent::BeforeCompact | HookEvent::AfterCompact => false,
-        }
-    }
-}
+pub use crewhand_protocol::hooks::Event as HookEvent;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
