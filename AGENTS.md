@@ -18,11 +18,13 @@ Read the skill before the work that it names. The skills are in `.agents/skills`
 
 | Before you | Read |
 |---|---|
-| write or review Rust | `.agents/skills/rust/SKILL.md` |
+| write or review Rust | `.agents/skills/rust/SKILL.md`, then `PROJECT.md` beside it |
 | fix a bug from a test, a review or a run | `.agents/skills/fixing-bugs/SKILL.md` |
 | add or change a built-in tool | `.agents/skills/adding-a-tool/SKILL.md` |
 | add a hook event, a config field or a text for the model | `.agents/skills/extending-the-harness/SKILL.md` |
 | see a golden transcript fail, or change one on purpose | `.agents/skills/golden-transcripts/SKILL.md` |
+
+The file `.agents/skills/rust/SKILL.md` is the same, byte for byte, in the repositories crewhand and scratchcrew. A change of it goes into both repositories in the same form. What holds for this repository alone goes into `.agents/skills/rust/PROJECT.md`.
 
 ## Where code goes
 
