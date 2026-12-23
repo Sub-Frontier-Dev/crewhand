@@ -37,6 +37,15 @@ A change of the dependencies must also pass `cargo deny check`, from [cargo-deny
 - The core of crewhand knows no single orchestrator. A feature for one orchestrator becomes a general mechanism, such as a config field or a hook.
 - Comments say why the code does something. The code shows what it does.
 
+## Releases
+
+A release is a tag `vX.Y.Z` on `main`. The workflow `.github/workflows/release.yml` runs the checks of CI at that tag, builds the program and the container image, and publishes both. To make one:
+
+1. Set `version` in `Cargo.toml` to `X.Y.Z`, run `cargo build` so that `Cargo.lock` follows, and merge that change.
+2. Tag the merged commit with `vX.Y.Z` and push the tag.
+
+The workflow refuses a tag that differs from the version in `Cargo.toml`. A start of the workflow by hand, without a tag, builds everything and publishes nothing.
+
 ## Changes written with AI
 
 Changes written with the help of an AI tool are welcome. A person must understand each line, and must have run the tests. You are responsible for what you send.
