@@ -72,3 +72,8 @@ impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Lenient<T> {
         Ok(Lenient(T::deserialize(value).ok()))
     }
 }
+
+/// For `deserialize_with` on a field that stays an `Option<T>`: a value of another shape reads as none.
+pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    Ok(Lenient::<T>::deserialize(deserializer)?.0)
+}

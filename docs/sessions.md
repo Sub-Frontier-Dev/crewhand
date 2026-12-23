@@ -18,7 +18,7 @@ The crate `crewhand-protocol` of this repository holds each record kind as a typ
 |---|---|
 | `system/message` | the system prompt, at the start |
 | `user/message` | `content`, and `source.kind`: `user`, `instructions`, `runtime-context`, `skill-catalog`, `notice` or `image` |
-| `turn/start`, `turn/end` | `turn`, and at the end `reason`: `{"kind": "completed"}` or `{"kind": "error", "error": {"message", "code"}}`. `code` names the kind of the error, if it has one: `MALFORMED_RESPONSE`, `NO_SERVICE` or `REFUSED`, the last two as the statuses `no_service` and `refused` of `crewhand run` |
+| `turn/start`, `turn/end` | `turn`, and at the end `reason`: `{"kind": "completed"}` or `{"kind": "error", "error": {"message", "code"}}`. `code` names the kind of the error, if it has one: `MALFORMED_RESPONSE`, `NO_SERVICE` or `REFUSED`, the last two as the statuses `no_service` and `refused` of `crewhand run`. A reader with the types of `crewhand-protocol` still sees the end of the turn when a newer writer names a code or a kind that it does not know: such a code reads as none, and such a kind as another reason |
 | `step/start`, `step/end` | `turn`, `step` |
 | `request/header` | the settings of the requests (`provider`, `model`, `reasoningEffort`, `maxTokens`) and the tool schemas, when they change |
 | `request/context` | `provider`, `model`, `contextWindow` |
