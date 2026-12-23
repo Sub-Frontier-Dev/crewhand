@@ -66,6 +66,28 @@ fn tool_texts(body: &Value) -> Vec<String> {
     body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap().to_string()).collect()
 }
 
+/// A config with a policy hook, a hook after the answer and a command tool, as programs in `root`.
+fn config_with_hooks(url: &str, root: &std::path::Path) -> String {
+    format!(
+        "endpoint: {{base_url: '{url}', idle_timeout_ms: 10000}}
+agent: {{model: m, persona: You are a tester.}}
+sandbox: {{runner: unsandboxed}}
+sessions: {{dir: '{root}/sessions'}}
+skills: {{project: [], global: []}}
+instructions: {{global: [], names: []}}
+hooks:
+  - {{event: before_tool, command: ['{root}/policy'], tools: [write, edit]}}
+  - {{event: after_answer, command: ['{root}/again']}}
+tools:
+  - name: ask_lead
+    description: Ask the lead.
+    parameters: {{type: object, properties: {{question: {{type: string}}}}, required: [question]}}
+    command: ['{root}/ask']
+",
+        root = root.display()
+    )
+}
+
 #[tokio::test]
 async fn a_worker_with_hooks_and_a_command_tool_gives_json() {
     let root = std::env::temp_dir().join(format!("crewhand-native-{}", std::process::id()));
@@ -88,25 +110,7 @@ async fn a_worker_with_hooks_and_a_command_tool_gives_json() {
         json!({"text": "done"}),
     ];
     tokio::spawn(model(listener, steps, bodies.clone()));
-    let config = format!(
-        "endpoint: {{base_url: '{url}', idle_timeout_ms: 10000}}
-agent: {{model: m, persona: You are a tester.}}
-sandbox: {{runner: unsandboxed}}
-sessions: {{dir: '{root}/sessions'}}
-skills: {{project: [], global: []}}
-instructions: {{global: [], names: []}}
-hooks:
-  - {{event: before_tool, command: ['{root}/policy'], tools: [write, edit]}}
-  - {{event: after_answer, command: ['{root}/again']}}
-tools:
-  - name: ask_lead
-    description: Ask the lead.
-    parameters: {{type: object, properties: {{question: {{type: string}}}}, required: [question]}}
-    command: ['{root}/ask']
-",
-        root = root.display()
-    );
-    std::fs::write(root.join("crewhand.yaml"), config).unwrap();
+    std::fs::write(root.join("crewhand.yaml"), config_with_hooks(&url, &root)).unwrap();
     std::fs::write(root.join("task.md"), "Test the hooks.\n").unwrap();
 
     let out = tokio::time::timeout(
