@@ -57,6 +57,7 @@ async fn model(listener: tokio::net::TcpListener, script: Vec<Value>, bodies: Ar
         );
         let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}");
         socket.write_all(reply.as_bytes()).await.unwrap();
+        #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
         let _ = socket.shutdown().await;
     }
 }
@@ -293,6 +294,7 @@ async fn a_refusal_for_reasons_of_the_account_ends_the_turn_with_5_and_names_wha
             let body = r#"{"error":{"message":"Insufficient credits","code":402}}"#;
             let reply = format!("HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             socket.write_all(reply.as_bytes()).await.unwrap();
+            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
             let _ = socket.shutdown().await;
         }
     });
@@ -381,10 +383,12 @@ async fn a_stop_by_a_signal_still_gives_a_json_outcome_with_the_session() {
                 let call = json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "todo_write", "arguments": "{\"todos\": []}"}}]}}]});
                 let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 70, "completion_tokens": 5}});
                 let events = format!("data: {call}\n\ndata: {end}\n\ndata: [DONE]\n\n");
+                #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
                 let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}").as_bytes()).await;
                 continue;
             }
             held.push(socket);
+            #[expect(clippy::let_underscore_must_use, reason = "the test may have stopped waiting for the request")]
             let _ = asked_tx.send(());
         }
     });

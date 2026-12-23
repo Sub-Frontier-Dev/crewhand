@@ -14,7 +14,7 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 - A function that can fail returns `anyhow::Result` [M-APP-ERROR]. Add context at each call of the file system, the network or a process: `.with_context(|| format!("cannot read the config {}", file.display()))`. Refuse bad input with `bail!`.
 - An error message is lower case and plain English. It names the object that failed. If the user can act, it names the next step, as the messages of `Config::check` do.
 - A caller that acts by the kind of failure gets an enum of the kinds, such as `agent::Stop` and `worker::Status`. Never match on the text of an error.
-- Do not drop an error. `let _ =` and `.ok()` are only for side work whose failure is harmless. A comment says why. A failure that the user should know of goes to standard error with `crewhand:` in front.
+- Do not drop an error. `let _ =` and `.ok()` are only for side work whose failure is harmless. A `let _ =` on a result carries `#[expect(clippy::let_underscore_must_use, reason = "...")]`, and the reason says why the failure is harmless. A closure of `map_err` names the error that it drops, such as `|_elapsed|`. A failure that the user should know of goes to standard error with `crewhand:` in front.
 - A value of a config file that does not parse is an error. The config structs use `#[serde(deny_unknown_fields)]`, so a typo is an error, not a default.
 - Check first, then act. A command that fails leaves no trace: `start_helper` checks all arguments before it makes the session of the helper.
 
@@ -74,7 +74,8 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 
 ## Lints and layout
 
-- `cargo clippy --all-targets` shows no warning. Fix the cause. If a lint is wrong in one place, put `#[expect(clippy::name, reason = "...")]` on the smallest item.
+- `cargo clippy --all-targets` shows no warning. Fix the cause. If a lint is wrong in one place, put `#[expect(clippy::name, reason = "...")]` on the smallest item. Never use `#[allow]`.
+- The table `[lints.clippy]` in `Cargo.toml` holds the rules of this skill that clippy can check, each as `deny`: no `unwrap`, no panic macro, no catch-all arm on an enum, no dropped result. `clippy.toml` lets tests use `unwrap`, `expect` and `panic!`.
 - Run `cargo fmt` before you commit. `rustfmt.toml` holds the settings, with lines up to 180 characters, and the CI checks them.
 - Each `pub` item has a `///` comment of one short sentence that says what it is. Comments follow `AGENTS.md`: why, never history.
 - After you move, insert or split a function, read the doc comment above each changed item. A comment that now sits above the wrong item is a common slip of an edit.
@@ -88,7 +89,7 @@ Run these searches on `git diff -U0 -- src` before you commit. Each hit needs a 
 | `serde_json::Value`, `json!(` | an untyped value past the border |
 | `== "`, `.contains("`, `starts_with("` on our own data | a missing enum |
 | `_ =>` | a catch-all arm on an enum of this crate |
-| `.ok()`, `let _ =`, `.ok()?` | a dropped error, without a comment why |
+| `.ok()`, `.ok()?` | a dropped error, without a comment why |
 | `.expect(` | a message without an invariant |
 | `scratchcrew`, `delegate`, `SCRATCHCREW_` | knowledge of one orchestrator |
 | a sentence in a string literal outside `tools/kind.rs` and the tests | prompt text in Rust |

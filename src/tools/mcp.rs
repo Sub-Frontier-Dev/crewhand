@@ -79,7 +79,7 @@ impl Client {
         };
         let mut client =
             Client { name: server.name.clone(), instructions: None, resources: false, tools: Vec::new(), link, timeout, next_id: std::sync::atomic::AtomicU64::new(1) };
-        let init = tokio::time::timeout(Duration::from_secs(30), client.request("initialize", hello())).await.map_err(|_| anyhow!("no answer to initialize in 30 s"))??;
+        let init = tokio::time::timeout(Duration::from_secs(30), client.request("initialize", hello())).await.map_err(|_elapsed| anyhow!("no answer to initialize in 30 s"))??;
         client.instructions = init["instructions"].as_str().map(str::to_string);
         client.resources = init["capabilities"]["resources"].is_object();
         client.notify("notifications/initialized").await?;
@@ -188,7 +188,7 @@ impl Client {
     }
 
     pub async fn resource_request(&self, method: &str, params: Value) -> Result<String> {
-        let answer = tokio::time::timeout(self.timeout, self.request(method, params)).await.map_err(|_| anyhow!("no answer in {} s", self.timeout.as_secs()))??;
+        let answer = tokio::time::timeout(self.timeout, self.request(method, params)).await.map_err(|_elapsed| anyhow!("no answer in {} s", self.timeout.as_secs()))??;
         Ok(serde_json::to_string_pretty(&answer)?)
     }
 
@@ -329,6 +329,7 @@ done
             };
             let text = if message["id"].is_null() || status != "200 OK" { String::new() } else { json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string() };
             let reply = format!("HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
             let _ = socket.write_all(reply.as_bytes()).await;
         }
     }

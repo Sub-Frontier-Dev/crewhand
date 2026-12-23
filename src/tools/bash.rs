@@ -144,6 +144,7 @@ impl Job {
     }
     async fn wait(&self, limit: Duration) -> Option<Ended> {
         let mut ended = self.ended.clone();
+        #[expect(clippy::let_underscore_must_use, reason = "the status below says if the command ended or the time is over")]
         let _ = tokio::time::timeout(limit, ended.wait_for(Option::is_some)).await;
         self.status()
     }
@@ -238,8 +239,9 @@ impl Jobs {
         tokio::spawn(async move {
             let status = child.wait().await.map_or_else(|e| Ended::Error(e.to_string()), Ended::of);
             crate::process::unregister(pgid);
-            // A process that the command started in the background can keep the pipe open.
+            #[expect(clippy::let_underscore_must_use, reason = "a process that the command started in the background can keep the pipe open")]
             let _ = tokio::time::timeout(Duration::from_millis(300), eof_rx).await;
+            #[expect(clippy::let_underscore_must_use, reason = "a job that nobody watches any more needs no status")]
             let _ = tx.send(Some(status.clone()));
             if watched.background.load(Ordering::SeqCst) {
                 let (text, path) = {
@@ -248,6 +250,7 @@ impl Jobs {
                 };
                 let more = if text.trim().is_empty() { "No new output.".to_string() } else { format!("New output (tail):\n{}", tail_chars(&text, 4000)) };
                 let more = more + &path.unwrap_or_default();
+                #[expect(clippy::let_underscore_must_use, reason = "an agent that has ended reads no notice")]
                 let _ = notices.send(format!("background job {} (bash: {}) finished [status: completed, {status}]. {more}", watched.id, watched.label));
             }
         });
@@ -286,6 +289,7 @@ fn read_output(mut reader: std::io::PipeReader, out: Arc<StdMutex<Tail>>, grown:
             };
             grown.send_replace(total);
         }
+        #[expect(clippy::let_underscore_must_use, reason = "the reader of the end is gone when the command was stopped")]
         let _ = eof.send(());
     })?;
     Ok(())

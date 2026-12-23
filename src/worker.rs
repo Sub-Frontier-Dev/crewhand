@@ -41,7 +41,7 @@ pub struct Progress {
 impl Progress {
     /// Names the session of the worker. The first name stays.
     pub fn set_session(&self, id: &str) {
-        // A second name would only repeat the first: the worker has one session.
+        #[expect(clippy::let_underscore_must_use, reason = "a second name would only repeat the first: the worker has one session")]
         let _ = self.session.set(id.to_string());
     }
 

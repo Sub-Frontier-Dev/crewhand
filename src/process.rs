@@ -135,7 +135,7 @@ pub async fn run(mut command: tokio::process::Command, input: Option<Vec<u8>>, l
     let work = async {
         let write = async {
             if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
-                // A child that ends without reading its input is no error here.
+                #[expect(clippy::let_underscore_must_use, reason = "a child that ends without reading its input is no error")]
                 let _ = pipe.write_all(&bytes).await;
             }
         };
@@ -183,11 +183,12 @@ pub(crate) fn run_blocking(mut command: std::process::Command, limit: Duration, 
         let mut kept = Vec::new();
         if let Some(pipe) = pipe {
             let mut pipe = pipe.take(most as u64);
+            #[expect(clippy::let_underscore_must_use, reason = "a pipe that fails ends the output there, and what was read counts")]
             let _ = pipe.read_to_end(&mut kept);
-            // The rest is read and dropped, so that the child never waits on a full pipe.
+            #[expect(clippy::let_underscore_must_use, reason = "the rest is read and dropped, so that the child never waits on a full pipe")]
             let _ = std::io::copy(&mut pipe.into_inner(), &mut std::io::sink());
         }
-        // The receiver is gone after the limit, and then nobody wants the bytes.
+        #[expect(clippy::let_underscore_must_use, reason = "the receiver is gone after the limit, and then nobody wants the bytes")]
         let _ = send.send(kept);
     });
     let mut stdout = read.recv_timeout(limit).ok();

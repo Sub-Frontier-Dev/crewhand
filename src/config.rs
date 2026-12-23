@@ -377,7 +377,7 @@ impl TryFrom<RunnerText> for Runner {
         let wrong = |value: &dyn std::fmt::Display| format!("sandbox.runner is {value}, but it must be auto, bwrap, unsandboxed or a list of a program and its arguments");
         match text {
             RunnerText::Command(argv) => Ok(Runner::Command(argv)),
-            RunnerText::Name(name) => serde_json::from_value(Value::String(name.clone())).map(Runner::Named).map_err(|_| wrong(&format!("{name:?}"))),
+            RunnerText::Name(name) => serde_json::from_value(Value::String(name.clone())).map(Runner::Named).map_err(|_unknown_name| wrong(&format!("{name:?}"))),
             RunnerText::Other(value) => Err(wrong(&value)),
         }
     }

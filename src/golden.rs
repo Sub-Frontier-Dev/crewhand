@@ -77,7 +77,9 @@ async fn model_server(listener: tokio::net::TcpListener, script: Arc<Script>, bo
                 // The helper answers late, so that the steps of the lead come in one order.
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
+            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
             let _ = socket.write_all(reply(&answer, &body, step).as_bytes()).await;
+            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
             let _ = socket.shutdown().await;
         });
     }
@@ -159,7 +161,9 @@ async fn mcp_server(listener: tokio::net::TcpListener) {
                 let text = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
                 format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
             };
+            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
             let _ = socket.write_all(reply.as_bytes()).await;
+            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
             let _ = socket.shutdown().await;
         });
     }
@@ -394,6 +398,7 @@ async fn run(scenario: &Scenario) -> String {
         "answers_file": std::fs::read_to_string(root.join("plan.answers.md")).unwrap_or_default(),
     });
     let text = normalize(&serde_json::to_string_pretty(&golden).unwrap(), &root);
+    #[expect(clippy::let_underscore_must_use, reason = "a folder that stays behind does not change the result of the test")]
     let _ = std::fs::remove_dir_all(&root);
     text
 }

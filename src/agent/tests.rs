@@ -39,6 +39,7 @@ async fn scripted_model(listener: tokio::net::TcpListener, bodies: Arc<Mutex<Vec
         );
         let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}");
         socket.write_all(answer.as_bytes()).await.unwrap();
+        #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
         let _ = socket.shutdown().await;
     }
 }

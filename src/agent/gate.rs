@@ -41,6 +41,7 @@ impl Gate {
     /// Waits until the agent of `rank` may start a step, or at most `most`: a helper whose turn
     /// lasts long must not hold the others back without end.
     pub async fn wait(&self, rank: Rank, most: Duration) {
+        #[expect(clippy::let_underscore_must_use, reason = "the caller goes on when its turn comes and also when the time is over")]
         let _ = tokio::time::timeout(most, self.turn(rank)).await;
     }
 
