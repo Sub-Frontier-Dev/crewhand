@@ -208,10 +208,15 @@ async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Re
     let mut collector = Collector::default();
     if !streamed {
         let whole: Lenient<Chunk> = response.json().await.map_err(|e| Failure::Passing(anyhow!("a broken answer of the model server: {e}"), None))?;
-        collector.add(whole.0.unwrap_or_default());
+        collector.add(whole.0.unwrap_or_default()).map_err(broken)?;
         return Ok(collector.finish());
     }
     read_stream(response, collector, idle).await
+}
+
+/// An answer that the collector refused fails like a stream that broke: the next try can be whole.
+fn broken(why: crate::wire::Broken) -> Failure {
+    Failure::Passing(anyhow!("the model server sent a broken answer: {why}"), None)
 }
 
 /// Reads the event stream of an answer into one reply. A stream that stays quiet for `idle`,
@@ -243,7 +248,7 @@ async fn read_stream(response: reqwest::Response, mut collector: Collector, idle
                 // A request that is too long fails the same way again: the caller compacts at once.
                 return Err(if crate::compact::is_overflow(&error.to_string()) { Failure::Final(error) } else { Failure::Passing(error, None) });
             }
-            collector.add(chunk);
+            collector.add(chunk).map_err(broken)?;
         }
     }
     let reply = collector.finish();
@@ -344,6 +349,22 @@ mod tests {
     }
 
     const OK: &str = r#"{"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}"#;
+
+    #[tokio::test]
+    async fn an_answer_with_a_tool_call_past_the_limit_fails_the_try_and_the_next_try_can_serve() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let call = r#"{"choices": [{"delta": {"tool_calls": [{"index": 4000000000, "id": "c", "function": {"name": "read", "arguments": "{}"}}]}}]}"#;
+        let stream = || http("200 OK", "text/event-stream", &format!("data: {call}\n\ndata: [DONE]\n\n"));
+        let (endpoint, count) = server(vec![stream(), http("200 OK", "application/json", OK)]).await;
+        let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+        assert_eq!((reply.text.as_str(), requests(&count)), ("hi", 2), "the second try is whole");
+        // Each kind of answer goes through the same limit: a stream, and a body that is one chunk.
+        let body = r#"{"choices": [{"message": {"tool_calls": [{"index": 256, "function": {"name": "read", "arguments": "{}"}}]}}]}"#;
+        let (endpoint, count) = server(vec![stream(), http("200 OK", "application/json", body), stream()]).await;
+        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        assert!(error.to_string().contains("a broken answer: it has a tool call with the index 4000000000, and an answer has at most 256 tool calls"), "{error}");
+        assert_eq!(requests(&count), 3);
+    }
 
     #[tokio::test]
     async fn a_server_that_never_serves_in_all_tries_gives_the_kind_no_service() {
