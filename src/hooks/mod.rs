@@ -188,7 +188,13 @@ impl Extension for FromConfig {
 
 pub struct Hooks {
     hooks: Vec<Box<dyn Hook>>,
-    tools: Vec<Box<dyn ToolHandler>>,
+    tools: Vec<Added>,
+}
+
+/// A tool of an extension with the name that its schema gave, read once.
+struct Added {
+    name: String,
+    handler: Box<dyn ToolHandler>,
 }
 
 impl Hooks {
@@ -197,24 +203,24 @@ impl Hooks {
     /// must see each name once. So is a tool whose name is no name of an added tool, such as that
     /// of a built-in tool, because its calls would go to the other tool.
     pub fn new(extensions: &[Arc<dyn Extension>], agent: &AgentFacts) -> Hooks {
-        let mut tools: Vec<Box<dyn ToolHandler>> = Vec::new();
-        for tool in extensions.iter().flat_map(|e| e.tools(agent)) {
-            let name = tool.schema()["name"].clone();
-            if !name.as_str().is_some_and(Tool::is_custom) {
+        let mut tools: Vec<Added> = Vec::new();
+        for handler in extensions.iter().flat_map(|e| e.tools(agent)) {
+            let name = handler.schema().get("name").cloned().unwrap_or_default();
+            let Some(name) = name.as_str().filter(|name| Tool::is_custom(name)).map(String::from) else {
                 eprintln!("crewhand: an extension adds a tool with the name {name}, which a built-in, MCP or helper tool has, or no name. It is left out.");
                 continue;
-            }
-            if tools.iter().any(|t| t.schema()["name"] == name) {
-                eprintln!("crewhand: two extensions add the tool {name}. The first one stays.");
+            };
+            if tools.iter().any(|t| t.name == name) {
+                eprintln!("crewhand: two extensions add the tool {name:?}. The first one stays.");
                 continue;
             }
-            tools.push(tool);
+            tools.push(Added { name, handler });
         }
         Hooks { hooks: extensions.iter().flat_map(|e| e.hooks(agent)).collect(), tools }
     }
 
     pub fn tool_schemas(&self) -> Vec<Value> {
-        self.tools.iter().map(|t| t.schema()).collect()
+        self.tools.iter().map(|t| t.handler.schema()).collect()
     }
 
     /// The arguments that a call runs with, if the hooks changed them, or why it must not run.
@@ -301,8 +307,8 @@ impl Hooks {
     }
 
     pub async fn call_tool(&mut self, call: &Call<'_>) -> Option<anyhow::Result<String>> {
-        let tool = self.tools.iter_mut().find(|t| t.schema()["name"] == call.name)?;
-        Some(tool.call(call).await)
+        let tool = self.tools.iter_mut().find(|t| t.name == call.name)?;
+        Some(tool.handler.call(call).await)
     }
 }
 
