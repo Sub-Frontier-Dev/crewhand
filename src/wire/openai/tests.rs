@@ -5,9 +5,48 @@ use crate::wire::{Call, Reasoning, Reply, Served};
 fn read(chunks: &[Value]) -> Reply {
     let mut collector = Collector::default();
     for chunk in chunks {
-        collector.add(serde_json::from_value(chunk.clone()).unwrap());
+        collector.add(serde_json::from_value(chunk.clone()).unwrap()).unwrap();
     }
     collector.finish()
+}
+
+#[test]
+fn the_index_of_a_tool_call_does_not_decide_the_size_of_an_answer() {
+    use crate::wire::{Broken, MOST_CALLS};
+    let part = |collector: &mut Collector, index: Value, name: &str, arguments: &str| {
+        let chunk = json!({"choices": [{"delta": {"tool_calls": [{"index": index, "function": {"name": name, "arguments": arguments}}]}}]});
+        collector.add(serde_json::from_value(chunk).unwrap())
+    };
+    let names = |collector: Collector| collector.finish().calls.into_iter().map(|c| (c.name, c.arguments)).collect::<Vec<_>>();
+    let one = |name: &str, arguments: &str| (name.to_string(), arguments.to_string());
+
+    // A huge index, the first one past the limit, and one that no computer counts to.
+    for (index, place) in [(json!(4_000_000_000u64), 4_000_000_000), (json!(MOST_CALLS), MOST_CALLS), (json!(u64::MAX), usize::MAX)] {
+        let mut collector = Collector::default();
+        part(&mut collector, json!(0), "read", "{}").unwrap();
+        assert_eq!(part(&mut collector, index, "glob", "{}"), Err(Broken::CallIndex(place)));
+        assert_eq!(names(collector), [one("read", "{}")], "the refused part made no place");
+    }
+
+    let mut gap = Collector::default();
+    part(&mut gap, json!(0), "read", "{}").unwrap();
+    part(&mut gap, json!(5), "glob", "{}").unwrap();
+    part(&mut gap, json!(MOST_CALLS - 1), "grep", "{}").unwrap();
+    assert_eq!(names(gap), [one("read", "{}"), one("glob", "{}"), one("grep", "{}")], "the places between the calls hold no call");
+
+    let mut repeat = Collector::default();
+    for (name, arguments) in [("re", ""), ("ad", "{\"a\""), ("", ": 1}")] {
+        part(&mut repeat, json!(0), name, arguments).unwrap();
+    }
+    assert_eq!(names(repeat), [one("read", "{\"a\": 1}")], "the parts of one index are one call");
+
+    // A server that names no index sends each call whole, and each one takes the next place.
+    let mut whole = Collector::default();
+    for _ in 0..MOST_CALLS {
+        part(&mut whole, Value::Null, "read", "{}").unwrap();
+    }
+    assert_eq!(part(&mut whole, Value::Null, "read", "{}"), Err(Broken::CallIndex(MOST_CALLS)));
+    assert_eq!(whole.finish().calls.len(), MOST_CALLS);
 }
 
 fn call(id: &str, arguments: &str) -> Call {
