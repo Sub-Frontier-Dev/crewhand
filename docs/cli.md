@@ -43,7 +43,7 @@ With `no_service` and `refused`, `server` says what the model server did, so tha
 
 ## Exit status
 
-A Rust program reads the outcome and the exit status with the types `run::Outcome` and `run::Exit` of the crate `crewhand-protocol` of this repository.
+A Rust program reads the outcome and the exit status with the types `run::Outcome` and `run::Exit` of the crate `crewhand-protocol` of this repository. A `status` word that its version of the crate does not know reads there as an unknown status, which counts as a failed turn. Use a crewhand and a crate of matching versions.
 
 | Status | Meaning |
 |---|---|
