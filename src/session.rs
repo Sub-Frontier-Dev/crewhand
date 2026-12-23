@@ -99,6 +99,7 @@ pub fn read_text(path: &Path) -> Result<String> {
     let file = File::open(path)?;
     let mut decoder = zstd::stream::read::Decoder::new(file)?;
     let mut bytes = Vec::new();
+    #[expect(clippy::let_underscore_must_use, reason = "a file that ends inside a record still gives the records in front of it")]
     let _ = decoder.read_to_end(&mut bytes);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -230,7 +231,7 @@ fn text_parts(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""),
-        _ => String::new(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
     }
 }
 

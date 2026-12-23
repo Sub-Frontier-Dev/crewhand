@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Agent;
 use crate::hooks::Call;
 use crate::tools::kind::{Builtin, LongOutput, Tool};
-use crate::tools::{self, bash, fs, mcp};
+use crate::tools::{self, bash, fs};
 use crate::wire::Message;
 
 /// Runs a file tool on a thread of the blocking pool, so that the agents, the timers and the
@@ -84,10 +84,6 @@ impl Agent {
         };
         let args = changed.as_ref().unwrap_or(&mapped);
         let (cwd, view) = (self.cwd.clone(), self.shared.view.clone());
-        let server = |args: &Value| -> anyhow::Result<Arc<mcp::Client>> {
-            let wanted = args["server"].as_str().unwrap_or("");
-            self.shared.mcp.iter().find(|c| c.name == wanted).cloned().ok_or_else(|| anyhow!("no MCP server \"{wanted}\""))
-        };
         let result = match tool {
             Tool::Builtin(Builtin::Read) => {
                 let (budget, call_budget) = (self.shared.output.read_bytes(), self.shared.output.read_call_bytes());
@@ -98,24 +94,9 @@ impl Agent {
             Tool::Builtin(Builtin::Skill) => tools::load_skill(&self.skills, args["name"].as_str().unwrap_or("")).map_err(|e| anyhow!(e)),
             Tool::Builtin(Builtin::JobOutput) => bash::job_output(&self.jobs, args).await,
             Tool::Builtin(Builtin::JobList) => Ok(bash::job_list(&self.jobs)),
-            Tool::Builtin(kind @ (Builtin::ListMcpResources | Builtin::ListMcpResourceTemplates | Builtin::ReadMcpResource)) => match server(args) {
-                Ok(client) => {
-                    let mut params = json!({});
-                    if let Some(cursor) = args["cursor"].as_str() {
-                        params["cursor"] = json!(cursor);
-                    }
-                    let method = match kind {
-                        Builtin::ListMcpResources => "resources/list",
-                        Builtin::ListMcpResourceTemplates => "resources/templates/list",
-                        _ => {
-                            params["uri"] = args["uri"].clone();
-                            "resources/read"
-                        }
-                    };
-                    client.resource_request(method, params).await
-                }
-                Err(e) => Err(e),
-            },
+            Tool::Builtin(Builtin::ListMcpResources) => self.resources(args, "resources/list", None).await,
+            Tool::Builtin(Builtin::ListMcpResourceTemplates) => self.resources(args, "resources/templates/list", None).await,
+            Tool::Builtin(Builtin::ReadMcpResource) => self.resources(args, "resources/read", Some(&args["uri"])).await,
             Tool::Mcp { server, tool: name } => match self.shared.mcp.iter().find(|c| c.name == *server) {
                 Some(client) => {
                     let (text, is_error) = client.call(name, args.clone()).await;
@@ -123,9 +104,37 @@ impl Agent {
                 }
                 None => Err(anyhow!("there is no tool \"{}\"", tool.name())),
             },
-            other => Err(anyhow!("there is no tool \"{}\"", other.name())),
+            // `execute` runs these one by one, because they change something.
+            Tool::Builtin(
+                Builtin::Bash
+                | Builtin::JobKill
+                | Builtin::Write
+                | Builtin::Edit
+                | Builtin::ReadImage
+                | Builtin::WorkingDirectory
+                | Builtin::TodoWrite
+                | Builtin::WaitAgent
+                | Builtin::ListAgents
+                | Builtin::SendMessage,
+            )
+            | Tool::StartHelper(_)
+            | Tool::Custom(_) => Err(anyhow!("there is no tool \"{}\"", tool.name())),
         };
         Output { changed, ..self.outcome(tool, result).await }
+    }
+
+    /// One request about the resources of the MCP server that the call names.
+    async fn resources(&self, args: &Value, method: &str, uri: Option<&Value>) -> anyhow::Result<String> {
+        let wanted = args["server"].as_str().unwrap_or("");
+        let client = self.shared.mcp.iter().find(|c| c.name == wanted).ok_or_else(|| anyhow!("no MCP server \"{wanted}\""))?;
+        let mut params = json!({});
+        if let Some(cursor) = args["cursor"].as_str() {
+            params["cursor"] = json!(cursor);
+        }
+        if let Some(uri) = uri {
+            params["uri"] = uri.clone();
+        }
+        client.resource_request(method, params).await
     }
 
     pub(super) async fn run_changing(&mut self, tool: &Tool, args: &Value) -> Output {
@@ -199,13 +208,25 @@ impl Agent {
                 let to = args["agent"].as_str().unwrap_or("");
                 let message = args["message"].as_str().unwrap_or("").to_string();
                 let helper = self.helpers.iter().find(|h| h.name == to).ok_or_else(|| anyhow!("no agent {to}. list_agents shows them."))?;
-                helper.tx.send(message).map_err(|_| anyhow!("the agent {to} has ended"))?;
+                helper.tx.send(message).map_err(|_unsent| anyhow!("the agent {to} has ended"))?;
                 // Only after a good send: the lead waits for each helper that runs.
                 helper.running.store(true, Ordering::SeqCst);
                 Ok(format!("message delivered to agent {to}"))
             }
             Tool::StartHelper(name) => self.start_helper(name, args),
-            other => Err(anyhow!("there is no tool \"{}\"", other.name())),
+            // `run_reading` runs these, several at once.
+            Tool::Builtin(
+                Builtin::Read
+                | Builtin::Glob
+                | Builtin::Grep
+                | Builtin::Skill
+                | Builtin::JobOutput
+                | Builtin::JobList
+                | Builtin::ListMcpResources
+                | Builtin::ListMcpResourceTemplates
+                | Builtin::ReadMcpResource,
+            )
+            | Tool::Mcp { .. } => Err(anyhow!("there is no tool \"{}\"", tool.name())),
         }
     }
 

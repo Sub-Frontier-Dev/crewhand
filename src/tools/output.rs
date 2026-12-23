@@ -47,7 +47,7 @@ pub fn remove_private_folders() {
 
 fn remove(folders: Vec<PathBuf>) {
     for folder in folders {
-        // A folder that cannot be removed only stays behind: nothing waits for it at the end.
+        #[expect(clippy::let_underscore_must_use, reason = "a folder that cannot be removed only stays behind: nothing waits for it at the end")]
         let _ = std::fs::remove_dir_all(&folder);
         crate::lock(&REMOVED).push(folder);
     }
@@ -156,6 +156,7 @@ impl Store {
             return digest;
         }
         if let Kept::File { path, .. } = kept {
+            #[expect(clippy::let_underscore_must_use, reason = "a file that stays behind only takes room until the worker ends")]
             let _ = std::fs::remove_file(path);
         }
         text.to_string()
@@ -204,6 +205,7 @@ impl Drop for Store {
     fn drop(&mut self) {
         if self.private {
             crate::lock(&PRIVATE).retain(|f| *f != self.folder);
+            #[expect(clippy::let_underscore_must_use, reason = "a folder that cannot be removed only stays behind")]
             let _ = std::fs::remove_dir_all(&self.folder);
         }
     }

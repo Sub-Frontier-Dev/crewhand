@@ -33,6 +33,7 @@ mod tests {
     fn a_lock_whose_holder_panicked_still_gives_its_data() {
         let shared = std::sync::Arc::new(std::sync::Mutex::new(vec![1]));
         let held = shared.clone();
+        #[expect(clippy::let_underscore_must_use, reason = "the thread panics on purpose, and the test checks the lock that it leaves")]
         let _ = std::thread::spawn(move || {
             let mut guard = held.lock().unwrap();
             guard.push(2);

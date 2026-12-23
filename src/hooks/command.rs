@@ -356,7 +356,7 @@ mod tests {
         let tight = CommandHook::new(&spec(HookEvent::BeforeTool, program(&dir, "long", &long, 0), &[]), &dir, 100);
         let denied = |verdict: ToolVerdict| match verdict {
             ToolVerdict::Deny(why) => why,
-            other => panic!("not denied: {other:?}"),
+            other @ (ToolVerdict::Allow | ToolVerdict::Change(_)) => panic!("not denied: {other:?}"),
         };
         assert!(denied(tight.before_tool(&call("write")).await).contains("more than 100 bytes"), "a cut answer denies");
         assert_eq!(check(program(&dir, "empty", "", 0), &[]).before_tool(&call("write")).await, ToolVerdict::Allow, "empty output allows");

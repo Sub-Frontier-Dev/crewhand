@@ -315,9 +315,11 @@ mod tests {
             for answer in answers {
                 let Ok((mut socket, _)) = listener.accept().await else { return };
                 let mut buffer = [0u8; 65536];
+                #[expect(clippy::let_underscore_must_use, reason = "the test server answers the same whatever the request holds")]
                 let _ = socket.read(&mut buffer).await;
                 seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 socket.write_all(answer.as_bytes()).await.unwrap();
+                #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
                 let _ = socket.shutdown().await;
             }
         });

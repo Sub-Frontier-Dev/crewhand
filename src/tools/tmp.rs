@@ -103,7 +103,18 @@ impl TmpView {
             Builtin::Write | Builtin::Edit => (&["file_path"], true),
             Builtin::Glob | Builtin::Grep => (&["path"], false),
             Builtin::Bash => (&["workdir"], false),
-            _ => return Ok(args.clone()),
+            Builtin::JobOutput
+            | Builtin::JobKill
+            | Builtin::JobList
+            | Builtin::TodoWrite
+            | Builtin::Skill
+            | Builtin::WorkingDirectory
+            | Builtin::ListMcpResources
+            | Builtin::ListMcpResourceTemplates
+            | Builtin::ReadMcpResource
+            | Builtin::WaitAgent
+            | Builtin::ListAgents
+            | Builtin::SendMessage => return Ok(args.clone()),
         };
         let mut out = args.clone();
         for key in keys {
