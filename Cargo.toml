@@ -31,7 +31,7 @@ serde_json = "1"
 serde_norway = "0.9"
 tokio = { version = "1", features = ["rt", "macros", "process", "time", "sync", "io-util", "signal", "fs"] }
 uuid = { version = "1", features = ["v4"] }
-base64 = "0.22"
+base64 = "0.23"
 walkdir = "2"
 zstd = { version = "0.13", default-features = false }
 
