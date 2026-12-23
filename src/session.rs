@@ -16,7 +16,9 @@ use serde_json::Value;
 
 use crate::wire::{Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Reply, Usage};
 
-pub(crate) mod record;
+/// The types of the records. Their home is the protocol crate, which other programs use too.
+pub(crate) use crewhand_protocol::session as record;
+pub(crate) use record::Source;
 
 use record::{Assistant, At, Content, Head, HeadKind, Helper, Line, Numbered, Part, Record, Role, Tokens};
 
@@ -24,21 +26,6 @@ pub(crate) const FILE: &str = "session.v4.jsonl.zstd";
 
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// Where a message in the user role comes from. The words are those of the session records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Source {
-    /// The task, a message of the caller, or a message of a hook that makes the agent go on.
-    User,
-    Instructions,
-    /// The facts of the session.
-    RuntimeContext,
-    SkillCatalog,
-    /// A notice of a job, a helper or the repeat guard.
-    Notice,
-    Image,
 }
 
 pub(crate) struct Session {

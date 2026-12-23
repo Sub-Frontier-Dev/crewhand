@@ -38,7 +38,7 @@ jobs:
         run: bwrap --ro-bind / / true
 
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       # AGENTS.md sets the limit. clippy checks the size of a function.
       - name: Check the size of the Rust files
@@ -47,10 +47,10 @@ jobs:
           [ -z "$over" ] || { echo "::error::a Rust file is over 1000 lines: $over"; exit 1; }
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked --no-fail-fast
+        run: cargo test --workspace --locked --no-fail-fast
 
   dependencies:
     runs-on: ubuntu-latest

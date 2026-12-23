@@ -1,6 +1,6 @@
 # Architecture
 
-crewhand is one Rust crate: a library and the binary `crewhand`. This page shows how one turn runs and what each module is for. [AGENTS.md](../AGENTS.md) gives the rule for where new code goes.
+crewhand is a Rust crate with a library and the binary `crewhand`. A second, small crate of the same repository, `crewhand-protocol`, holds the types of the data that other programs read, such as the records of a session file. This page shows how one turn runs and what each module is for. [AGENTS.md](../AGENTS.md) gives the rule for where new code goes.
 
 ## The front door
 
@@ -33,7 +33,7 @@ crewhand run -c FILE... -> cli.rs -> Config (config.rs) -> worker::run
 | `tools/` | The built-in tools. `kind.rs` is the one table of their names, access and schemas. |
 | `llm.rs` | The connection to the model server: one streamed request, with retries. |
 | `wire/` | The wire formats. The agent, the compaction and the session use one generic form of a message and an answer. Each family of servers maps that form to its own request body and reads its own answers back into it. |
-| `session.rs` | The session file. See [sessions](sessions.md). |
+| `session.rs` | The session file: its writer and its replay. The types of the records are in the crate `crewhand-protocol`. See [sessions](sessions.md). |
 | `compact.rs` | Compaction of the history. |
 | `repeat.rs` | The guard against repeated identical calls. |
 | `process.rs` | Child processes in their own groups, with time limits. |

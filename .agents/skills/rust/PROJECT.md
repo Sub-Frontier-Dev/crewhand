@@ -4,7 +4,7 @@
 
 ## The crate
 
-crewhand is one crate in edition 2024, with a library (`src/lib.rs`) and the binary `crewhand` (`src/main.rs`, which only calls `cli::main`). It uses tokio on one thread, reqwest, serde, serde_json, serde_norway for YAML, globset, regex and anyhow. Read `Cargo.toml` before you add a crate. The lint table is `[lints.clippy]` and `[lints.rust]` in `Cargo.toml`, and `clippy.toml` holds what tests may do.
+The repository is a workspace of two crates in edition 2024. `crewhand` has a library (`src/lib.rs`) and the binary `crewhand` (`src/main.rs`, which only calls `cli::main`). `crewhand-protocol` holds the types of the data that other programs read or write, such as the records of a session file, with serde and nothing else, so that those programs can compile against it. It uses tokio on one thread, reqwest, serde, serde_json, serde_norway for YAML, globset, regex and anyhow. Read `Cargo.toml` before you add a crate. The lint table is `[workspace.lints]` in the root `Cargo.toml`, for both crates, and `clippy.toml` holds what tests may do. The version stands once too, in `[workspace.package]`. Format with `cargo fmt --all`.
 
 ## Homes
 
@@ -24,8 +24,9 @@ crewhand is one crate in edition 2024, with a library (`src/lib.rs`) and the bin
 - An enum of the kinds of a failure: `agent::Stop` and `worker::Status`.
 - A check before the act: `start_helper` checks all arguments before it makes the session of the helper.
 - An invariant in an `expect`: `expect("each built-in tool has a row")`.
-- Enums in place of strings: `Permission`, `HookEvent`, `RunnerName`, `Status`, `prompts::Text`, `tools::kind::Tool`. `session::Source` is an enum whose serde words are those of the session records.
+- Enums in place of strings: `Permission`, `HookEvent`, `RunnerName`, `Status`, `prompts::Text`, `tools::kind::Tool`. `Source` in `crewhand-protocol` is an enum whose serde words are those of the session records.
 - A typed struct in place of a JSON value: `Config`, and the hook input in `hooks/command.rs`.
+- A type that another program reads: the records of a session file in `crewhand-protocol/src/session.rs`. A change of a type there is a change for each program that uses the crate.
 - A module doc that names its rule: `src/config.rs` and `src/hooks/mod.rs`.
 - Named constants: `cli::USAGE`, `worker::TERMINATED`, `HookSpec::DEFAULT_TIMEOUT_SECS`.
 - A pure decision with a table test: `Continue::decide` in `hooks/notes.rs`, `compact::spec` and `TmpView::map`.

@@ -10,7 +10,7 @@ You need Rust and git. `rust-toolchain.toml` names the Rust version, and rustup 
 cargo build
 cargo test
 cargo clippy --all-targets
-cargo fmt --check
+cargo fmt --all --check
 ```
 
 The tests need no model server. They use a scripted fake server.
