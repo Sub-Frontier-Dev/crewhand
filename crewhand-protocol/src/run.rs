@@ -52,7 +52,9 @@ impl Exit {
     }
 }
 
-/// How the turn ended, as the word `status` of the outcome.
+/// How the turn ended, as the word `status` of the outcome. A program can meet a crewhand that is
+/// newer than its copy of this crate, so a word that this version does not know reads as `Unknown`.
+/// No writer writes `Unknown`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -69,6 +71,8 @@ pub enum Status {
     TimedOut,
     /// A signal stopped the worker. The session can go on.
     Stopped,
+    #[serde(other)]
+    Unknown,
 }
 
 impl Status {
@@ -82,6 +86,7 @@ impl Status {
             Status::Refused => Exit::Refused,
             Status::TimedOut => Exit::TimedOut,
             Status::Stopped => Exit::Terminated,
+            Status::Unknown => Exit::Failed,
         }
     }
 }
@@ -154,5 +159,17 @@ mod tests {
         let older: Outcome = serde_json::from_str(r#"{"status":"failed","report":"","error":"x","session_id":"s","usage":{}}"#).unwrap();
         assert_eq!((older.server, older.usage), (None, Totals::default()));
         assert!(serde_json::from_str::<Outcome>(r#"{"report":"no status"}"#).is_err());
+    }
+
+    #[test]
+    fn a_status_word_that_this_version_does_not_know_reads_as_a_failed_turn_with_its_report() {
+        for word in ["paused", "TIMED_OUT", ""] {
+            let outcome: Outcome = serde_json::from_str(&format!(r#"{{"status":"{word}","report":"half a report","error":"e","session_id":"s"}}"#)).unwrap();
+            assert_eq!((outcome.status, outcome.status.exit(), outcome.report.as_str()), (Status::Unknown, Exit::Failed, "half a report"), "{word:?}");
+        }
+        for (word, status) in [("completed", Status::Completed), ("no_service", Status::NoService), ("timed_out", Status::TimedOut), ("stopped", Status::Stopped)] {
+            assert_eq!(serde_json::from_str::<Status>(&format!("\"{word}\"")).unwrap(), status);
+            assert_eq!(serde_json::to_string(&status).unwrap(), format!("\"{word}\""));
+        }
     }
 }
