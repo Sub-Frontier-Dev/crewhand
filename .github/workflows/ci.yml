@@ -1,5 +1,7 @@
 name: CI
 
+# A pull request of a fork runs with the trigger pull_request: it gets no secret and a token that can
+# only read. Each action is pinned to a commit, with its version behind it.
 on:
   push:
     branches: [main, master]
@@ -17,13 +19,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The version and the components come from rust-toolchain.toml.
       - name: Install the Rust toolchain
         run: rustup toolchain install --profile minimal --no-self-update
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install bubblewrap
         run: |
@@ -55,7 +57,7 @@ jobs:
   dependencies:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the Rust toolchain
         run: rustup toolchain install --profile minimal --no-self-update

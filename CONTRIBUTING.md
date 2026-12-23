@@ -27,6 +27,12 @@ A change of the dependencies must also pass `cargo deny check`, from [cargo-deny
 
 [docs/architecture.md](docs/architecture.md) explains more.
 
+## Your pull request
+
+The repository is public, and so is each pull request, issue and comment, for good. Put no secret, no local path, no host name and no personal data into them, also not in a log that you paste.
+
+Fork the repository and open a pull request against `main`. CI runs on it without any secret, and no check is left out for a fork. For a first pull request, a maintainer may have to approve the run of CI.
+
 ## A good pull request
 
 - It does one thing, and it says why in the description.
