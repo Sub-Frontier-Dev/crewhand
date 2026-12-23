@@ -63,6 +63,10 @@ pub struct Endpoint {
     pub wire: Wire,
 }
 
+impl Endpoint {
+    const DEFAULT_IDLE_TIMEOUT_MS: u64 = 300_000;
+}
+
 impl Default for Endpoint {
     fn default() -> Endpoint {
         Endpoint {
@@ -70,7 +74,7 @@ impl Default for Endpoint {
             base_url: String::new(),
             api_key_env: None,
             headers: BTreeMap::new(),
-            idle_timeout_ms: 300_000,
+            idle_timeout_ms: Endpoint::DEFAULT_IDLE_TIMEOUT_MS,
             parallel: DEFAULT_PARALLEL,
             retry: Retry::default(),
             thinking_budget: None,
@@ -97,9 +101,15 @@ pub struct Retry {
 /// The default of `retry.max_server_wait_ms`.
 pub const DEFAULT_MAX_SERVER_WAIT_MS: u64 = 300_000;
 
+impl Retry {
+    const DEFAULT_MAX: u32 = 3;
+    const DEFAULT_FIRST_DELAY_MS: u64 = 1000;
+    const DEFAULT_MAX_DELAY_MS: u64 = 30_000;
+}
+
 impl Default for Retry {
     fn default() -> Retry {
-        Retry { max: 3, first_delay_ms: 1000, max_delay_ms: 30_000, max_server_wait_ms: DEFAULT_MAX_SERVER_WAIT_MS }
+        Retry { max: Retry::DEFAULT_MAX, first_delay_ms: Retry::DEFAULT_FIRST_DELAY_MS, max_delay_ms: Retry::DEFAULT_MAX_DELAY_MS, max_server_wait_ms: DEFAULT_MAX_SERVER_WAIT_MS }
     }
 }
 
@@ -215,9 +225,13 @@ pub struct Helpers {
     pub roles: Vec<Role>,
 }
 
+impl Helpers {
+    const DEFAULT_MAX_ACTIVE: usize = 4;
+}
+
 impl Default for Helpers {
     fn default() -> Helpers {
-        Helpers { max_active: 4, control_tools: true, roles: Vec::new() }
+        Helpers { max_active: Helpers::DEFAULT_MAX_ACTIVE, control_tools: true, roles: Vec::new() }
     }
 }
 
@@ -258,9 +272,13 @@ pub struct McpServer {
     pub timeout_ms: u64,
 }
 
+impl McpServer {
+    const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+}
+
 impl Default for McpServer {
     fn default() -> McpServer {
-        McpServer { name: String::new(), url: None, headers: BTreeMap::new(), bearer_env: None, command: Vec::new(), timeout_ms: 120_000 }
+        McpServer { name: String::new(), url: None, headers: BTreeMap::new(), bearer_env: None, command: Vec::new(), timeout_ms: McpServer::DEFAULT_TIMEOUT_MS }
     }
 }
 
@@ -481,9 +499,14 @@ pub struct ContinueAfterLimit {
     pub times: u32,
 }
 
+impl ContinueAfterLimit {
+    const DEFAULT_ROW: u32 = 2;
+    const DEFAULT_TIMES: u32 = 8;
+}
+
 impl Default for ContinueAfterLimit {
     fn default() -> ContinueAfterLimit {
-        ContinueAfterLimit { row: 2, times: 8 }
+        ContinueAfterLimit { row: ContinueAfterLimit::DEFAULT_ROW, times: ContinueAfterLimit::DEFAULT_TIMES }
     }
 }
 
@@ -506,9 +529,13 @@ pub struct Limits {
 /// A shorter wait would move most commands to the background before they print a line.
 pub const FEWEST_COMMAND_WAIT_MS: u64 = 1000;
 
+impl Limits {
+    const DEFAULT_MALFORMED_IN_ROW: u32 = 3;
+}
+
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { malformed_in_row: 3, turn_timeout_secs: None, command_wait_ms: crate::tools::bash::MAX_TIMEOUT_MS }
+        Limits { malformed_in_row: Limits::DEFAULT_MALFORMED_IN_ROW, turn_timeout_secs: None, command_wait_ms: crate::tools::bash::MAX_TIMEOUT_MS }
     }
 }
 
@@ -530,7 +557,7 @@ pub const MOST_INLINE_BYTES: usize = 64_000;
 pub struct ToolOutput {
     /// Output up to this many bytes reaches the model as it is. Longer output of a command, an MCP
     /// tool, a command tool, grep or glob is kept whole in a file of the worker's /tmp, and the model
-    /// gets a digest and the path. From 1024 to `MOST_INLINE_BYTES`.
+    /// gets a digest and the path. From `FEWEST_INLINE_BYTES` to `MOST_INLINE_BYTES`.
     pub inline_bytes: usize,
     pub head_lines: usize,
     pub tail_lines: usize,
@@ -554,18 +581,28 @@ pub struct ToolOutput {
     pub note_repeated_reads: bool,
 }
 
+impl ToolOutput {
+    const DEFAULT_HEAD_LINES: usize = 25;
+    const DEFAULT_TAIL_LINES: usize = 25;
+    const DEFAULT_MATCH_LINES: usize = 20;
+    const DEFAULT_LINE_CHARS: usize = 240;
+    const DEFAULT_FILE_BYTES: usize = 32 << 20;
+    const FEWEST_INLINE_BYTES: usize = 1024;
+    const FEWEST_LINE_CHARS: usize = 40;
+}
+
 impl Default for ToolOutput {
     fn default() -> ToolOutput {
         let patterns = ["error", "fail", "fatal", "panic", "exception", "traceback", "assert"];
         ToolOutput {
             inline_bytes: MOST_INLINE_BYTES,
             own_limit: Vec::new(),
-            head_lines: 25,
-            tail_lines: 25,
-            match_lines: 20,
+            head_lines: ToolOutput::DEFAULT_HEAD_LINES,
+            tail_lines: ToolOutput::DEFAULT_TAIL_LINES,
+            match_lines: ToolOutput::DEFAULT_MATCH_LINES,
             match_patterns: patterns.map(String::from).to_vec(),
-            line_chars: 240,
-            file_bytes: 32 << 20,
+            line_chars: ToolOutput::DEFAULT_LINE_CHARS,
+            file_bytes: ToolOutput::DEFAULT_FILE_BYTES,
             read_bytes: 0,
             read_call_bytes: 0,
             note_repeated_reads: true,
@@ -575,14 +612,15 @@ impl Default for ToolOutput {
 
 impl ToolOutput {
     fn check(&self) -> Result<()> {
-        if !(1024..=MOST_INLINE_BYTES).contains(&self.inline_bytes) {
-            bail!("tool_output.inline_bytes is {}, but it must be from 1024 to {MOST_INLINE_BYTES}", self.inline_bytes);
+        let fewest = ToolOutput::FEWEST_INLINE_BYTES;
+        if !(fewest..=MOST_INLINE_BYTES).contains(&self.inline_bytes) {
+            bail!("tool_output.inline_bytes is {}, but it must be from {fewest} to {MOST_INLINE_BYTES}", self.inline_bytes);
         }
         if self.head_lines + self.tail_lines == 0 {
             bail!("tool_output.head_lines and tool_output.tail_lines are both 0, so a digest would show nothing");
         }
-        if self.line_chars < 40 {
-            bail!("tool_output.line_chars is {}, but a line of a digest needs at least 40 characters", self.line_chars);
+        if self.line_chars < ToolOutput::FEWEST_LINE_CHARS {
+            bail!("tool_output.line_chars is {}, but a line of a digest needs at least {} characters", self.line_chars, ToolOutput::FEWEST_LINE_CHARS);
         }
         if self.file_bytes < self.inline_bytes {
             bail!("tool_output.file_bytes is smaller than tool_output.inline_bytes, so a kept file could not hold the output");

@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 static GROUPS: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
 /// The time between SIGTERM and SIGKILL, so that a script can clean up.
-const GRACE: Duration = Duration::from_secs(3);
+pub(crate) const GRACE: Duration = Duration::from_secs(3);
 
 pub(crate) fn signal(group: i32, signal: i32) {
     if group > 1 {
