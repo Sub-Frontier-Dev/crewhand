@@ -54,7 +54,7 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 
 - The runtime has one thread. Work that blocks, such as a file tool, runs on the blocking pool (`dispatch::blocking`) with a time limit.
 - Start a program with `Command::new(program).args(..)`. Never build a shell line from values. The only shell lines are the commands of the bash tool, which the model writes.
-- A child process other than a command of the bash tool goes through `process::run`: its own process group, its input written while its output is read, a time limit, and a stop of the whole group.
+- A child process other than a command of the bash tool goes through `process::run`: its own process group, its input written while its output is read, a time limit, and a stop of the whole group. Code that cannot await uses `process::run_blocking`, and a call of git uses `process::git`. Never wait for a child with `output()` or `status()` of the standard library: they have no time limit.
 - Do not hold a `std::sync::Mutex` guard across an `.await`.
 - A hook or a tool handler returns a boxed future (`hooks::Pending`) and is `Send + Sync`, because helpers run as spawned tasks.
 

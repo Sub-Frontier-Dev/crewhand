@@ -385,12 +385,8 @@ pub fn edit(cwd: &Path, places: &Places, args: &Value) -> Result<String> {
 /// the model searches there on purpose. A file that the view hides is left out, also one that a link
 /// leads to. At most WALK_FILES; the flag says that the walk stopped there.
 fn files_below(root: &Path, view: &View) -> (Vec<PathBuf>, bool) {
-    let listed =
-        std::process::Command::new("git").args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).current_dir(root).stderr(std::process::Stdio::null()).output();
-    if let Ok(out) = listed
-        && out.status.success()
-    {
-        let mut all: Vec<PathBuf> = out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(String::from_utf8_lossy(p).as_ref())).collect();
+    if let Some(listed) = crate::process::git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
+        let mut all: Vec<PathBuf> = listed.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(String::from_utf8_lossy(p).as_ref())).collect();
         if !all.is_empty() {
             // git lists the tracked files before the untracked ones. Paths sort by their parts, as the walk below.
             all.sort_unstable();
