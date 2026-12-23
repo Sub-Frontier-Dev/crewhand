@@ -39,7 +39,7 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 
 - One module has one job. Its first `//!` comment names the job, the rule that it owns and the users of that rule [M-MODULE-DOCS]. `src/config.rs` and `src/hooks/mod.rs` show the form.
 - `main.rs` calls `cli::main`. Logic lives in the library, where tests reach it.
-- Split a file over 1000 lines or a function over 60 lines by job before you add to it. Do the split in a commit of its own.
+- Split a file over 1000 lines or a function over 60 lines by job before you add to it. Do the split in a commit of its own. clippy refuses a function over 60 lines outside tests, and CI refuses a file over 1000 lines.
 - Make an item `pub` only if another module uses it, or if it is part of the library API (`config`, `hooks`, `worker`, `cli`, `prompts`, `tools`). Inside the crate, prefer `pub(crate)` or `pub(super)`.
 - A limit, a field name or an exit status is a rule. It exists once, as a named constant of the module that owns it: `cli::USAGE`, `worker::TERMINATED`, `HookSpec::DEFAULT_TIMEOUT_SECS`.
 - One question has one function. Before you write a predicate or a helper, search for one that answers the same question: the home folder (`config::home`, `config::expand_home`), a child process (`process::run`), the kind of a tool name (`Tool::parse`).
@@ -75,7 +75,7 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 ## Lints and layout
 
 - `cargo clippy --all-targets` shows no warning. Fix the cause. If a lint is wrong in one place, put `#[expect(clippy::name, reason = "...")]` on the smallest item. Never use `#[allow]`.
-- The table `[lints.clippy]` in `Cargo.toml` holds the rules of this skill that clippy can check, each as `deny`: no `unwrap`, no panic macro, no catch-all arm on an enum, no dropped result. `clippy.toml` lets tests use `unwrap`, `expect` and `panic!`.
+- The table `[lints.clippy]` in `Cargo.toml` holds the rules of this skill that clippy can check, each as `deny`: no `unwrap`, no panic macro, no catch-all arm on an enum, no dropped result, no byte index into a `str`, no cast that can cut a number. `clippy.toml` lets tests use `unwrap`, `expect` and `panic!`.
 - Run `cargo fmt` before you commit. `rustfmt.toml` holds the settings, with lines up to 180 characters, and the CI checks them.
 - Each `pub` item has a `///` comment of one short sentence that says what it is. Comments follow `AGENTS.md`: why, never history.
 - After you move, insert or split a function, read the doc comment above each changed item. A comment that now sits above the wrong item is a common slip of an edit.
