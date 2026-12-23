@@ -43,3 +43,26 @@ jobs:
 
       - name: Test
         run: cargo test --locked --no-fail-fast
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install --profile minimal --no-self-update
+
+      # One version with its checksum, so that the check is the same program in each run.
+      - name: Install cargo-deny
+        env:
+          DENY_VERSION: 0.22.3
+          DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -sSfL -o "$RUNNER_TEMP/cargo-deny.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1 "$name/cargo-deny"
+
+      # deny.toml holds the rules: licenses, security advisories and the sources of the crates.
+      - name: Check the dependencies
+        run: cargo deny --locked check
