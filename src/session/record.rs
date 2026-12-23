@@ -1,0 +1,422 @@
+//! The records of a session file as types. This module owns the format of each record kind: the
+//! writer and the replay of `session` use these types, and so can each other reader of a session
+//! file. `docs/sessions.md` describes the format.
+//!
+//! A reader takes a missing field as its default. A record of a kind that this version does not
+//! know, or with a field in another form, does not parse, and a reader leaves it out.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::Source;
+use crate::llm::Why;
+use crate::wire::{Lenient, ReasoningForm};
+
+/// The version of the format that `Head::version` names.
+pub(crate) const VERSION: u32 = 4;
+
+/// The first line of a session file.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Head {
+    #[serde(rename = "type")]
+    pub kind: HeadKind,
+    pub version: u32,
+    pub id: String,
+    pub created_at: u64,
+    pub cwd: String,
+    pub is_seeded: bool,
+    /// 0 for the session of a worker, 1 for that of a helper.
+    pub delegation_depth: u8,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum HeadKind {
+    Session,
+}
+
+/// Each line after the head: one record with its number and its time in milliseconds since 1970.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Line {
+    pub seq: u64,
+    #[serde(default)]
+    pub time: u64,
+    #[serde(flatten)]
+    pub record: Record,
+}
+
+/// The number of a line whose record does not parse. The next record still gets a higher number.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Numbered {
+    #[serde(default)]
+    pub seq: Lenient<u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub(crate) enum Record {
+    #[serde(rename = "system/message")]
+    SystemMessage(At<Text>),
+    #[serde(rename = "user/message")]
+    UserMessage(User),
+    #[serde(rename = "turn/start")]
+    TurnStart { turn: u64 },
+    #[serde(rename = "turn/end")]
+    TurnEnd { turn: u64, reason: Reason },
+    #[serde(rename = "step/start")]
+    StepStart { turn: u64, step: u64 },
+    #[serde(rename = "step/end")]
+    StepEnd { turn: u64, step: u64 },
+    #[serde(rename = "request/header")]
+    RequestHeader { header: Header },
+    #[serde(rename = "request/context")]
+    RequestContext(Context),
+    #[serde(rename = "assistant/message")]
+    AssistantMessage(Box<Assistant>),
+    #[serde(rename = "tool/call")]
+    ToolCall(Called),
+    #[serde(rename = "tool/result")]
+    ToolResult(ToolResult),
+    #[serde(rename = "compaction/prune")]
+    CompactionPrune(Pruned),
+    #[serde(rename = "compaction/start")]
+    CompactionStart(Compaction),
+    #[serde(rename = "compaction/end")]
+    CompactionEnd(CompactionEnd),
+    #[serde(rename = "compaction/summary")]
+    CompactionSummary(Summary),
+    #[serde(rename = "todo/write")]
+    TodoWrite { todos: Value },
+    #[serde(rename = "agent/cwd")]
+    AgentCwd { cwd: PathBuf },
+    #[serde(rename = "subagent/catalog")]
+    SubagentCatalog(Helper),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    System,
+    #[default]
+    User,
+    Assistant,
+    Tool,
+}
+
+/// The text of a message: a list of parts as this harness writes it, or one text.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Content {
+    Parts(Vec<TextPart>),
+    Plain(String),
+}
+
+impl Default for Content {
+    fn default() -> Content {
+        Content::Parts(Vec::new())
+    }
+}
+
+impl Content {
+    pub(crate) fn of(text: &str) -> Content {
+        Content::Parts(vec![TextPart { kind: "text".into(), text: text.to_string() }])
+    }
+
+    /// The text of the parts of type `text`, joined.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Content::Plain(text) => text.clone(),
+            Content::Parts(parts) => parts.iter().filter(|part| part.kind == "text").map(|part| part.text.as_str()).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct TextPart {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// A record of a message with the turn and the step that it belongs to.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct At<M> {
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub step: u64,
+    pub message: M,
+}
+
+/// A message of the system role.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Text {
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub content: Content,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct User {
+    #[serde(default)]
+    pub content: Content,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceOf>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SourceOf {
+    pub kind: Source,
+}
+
+/// Why a turn ended.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub(crate) enum Reason {
+    Completed,
+    Error { error: Fault },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Fault {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<Code>,
+}
+
+/// The kind of an error that ended a turn, for a caller that acts by it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum Code {
+    MalformedResponse,
+    /// The model server did not serve the request, with the word of the reason.
+    #[serde(untagged)]
+    Unserved(Why),
+}
+
+/// What the requests of a session send, written when it changes.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Header {
+    pub config: RequestConfig,
+    #[serde(default)]
+    pub tools: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RequestConfig {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Context {
+    pub provider: String,
+    pub model: String,
+    pub context_window: u64,
+}
+
+/// An answer of the model with the facts of its reply.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Assistant {
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub step: u64,
+    pub message: Answered,
+    #[serde(default)]
+    pub usage: Tokens,
+    #[serde(default)]
+    pub finish_reason: String,
+    /// The form that the server used for the reasoning. An empty word names none.
+    #[serde(default, with = "form_word")]
+    pub reasoning_field: Option<ReasoningForm>,
+    /// Only what the server named, so that a reader can tell a name from no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_provider: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Answered {
+    #[serde(default)]
+    pub role: Role,
+    /// A part of a kind that this version does not know is left out, and the others stay.
+    #[serde(default)]
+    pub content: Vec<Lenient<Part>>,
+}
+
+/// A part of the content of an assistant record.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub(crate) enum Part {
+    Reasoning { text: String },
+    Text { text: String },
+    ToolCall { id: String, name: String, arguments: String },
+}
+
+/// `reasoningTokens` is there only when the server reported it, so a reader can tell a count of
+/// zero from no count.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Tokens {
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+}
+
+/// A tool call with its raw arguments, as the model wrote them.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Called {
+    pub turn: u64,
+    pub step: u64,
+    pub call_id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// The result of a call, or the pruned text that takes the place of an earlier result.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    pub message: ToolMessage,
+    /// The arguments that the call ran with, if they are not those of the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Value>,
+    /// The number of the record whose text this one replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_op: Option<SurfaceOp>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToolMessage {
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub tool_call_id: String,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default)]
+    pub content: Content,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SurfaceOp {
+    pub op: String,
+    pub start_seq: u64,
+    pub end_seq: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Pruned {
+    pub shadowed_range: Span,
+    pub shadowed_seqs: Vec<u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Span {
+    pub start: u64,
+    pub end: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Compaction {
+    pub compaction_id: String,
+    pub turn: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompactionEnd {
+    pub compaction_id: String,
+    pub turn: u64,
+    pub failed: bool,
+}
+
+/// The summary of a compaction. The history keeps the records `kept_seqs`, after the checkpoint.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Summary {
+    #[serde(default)]
+    pub compaction_id: String,
+    #[serde(default)]
+    pub summary: Content,
+    #[serde(default)]
+    pub usage: Tokens,
+    #[serde(default)]
+    pub kept_seqs: Vec<u64>,
+    /// The record that the checkpoint stands behind. None puts it at the start.
+    #[serde(default)]
+    pub insert_after: Option<u64>,
+    #[serde(default)]
+    pub checkpoint: String,
+}
+
+/// A helper of the session, with the session of its own that a continued session opens again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Helper {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub child_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub mode: String,
+    /// The tool that started the helper. It names the role of the helper.
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+}
+
+/// The word of a reasoning form in a record: the word of the form, or an empty word for none.
+mod form_word {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::wire::ReasoningForm;
+
+    pub(super) fn serialize<S: Serializer>(form: &Option<ReasoningForm>, to: S) -> Result<S::Ok, S::Error> {
+        match form {
+            Some(form) => form.serialize(to),
+            None => to.serialize_str(""),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<ReasoningForm>, D::Error> {
+        Ok(ReasoningForm::parse(&String::deserialize(from)?))
+    }
+}
