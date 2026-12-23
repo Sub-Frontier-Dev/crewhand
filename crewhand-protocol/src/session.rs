@@ -199,19 +199,25 @@ pub struct SourceOf {
     pub kind: Source,
 }
 
-/// Why a turn ended.
+/// Why a turn ended. A reader must still see the end of the turn in a record of a newer writer, so
+/// a kind that this version does not know reads as `Other`. No writer writes `Other`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Reason {
     Completed,
-    Error { error: Fault },
+    Error {
+        error: Fault,
+    },
+    #[serde(other)]
+    Other,
 }
 
 /// The error that ended a turn.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Fault {
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A code that this version does not know reads as no code, and the end of the turn stays.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::lenient")]
     pub code: Option<Code>,
 }
 
@@ -451,5 +457,40 @@ mod form_word {
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<ReasoningForm>, D::Error> {
         Ok(ReasoningForm::parse(&String::deserialize(from)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn end(reason: &str) -> Record {
+        serde_json::from_str::<Line>(&format!(r#"{{"seq":7,"time":1,"type":"turn/end","data":{{"turn":1,"reason":{reason}}}}}"#)).unwrap().record
+    }
+
+    #[test]
+    fn the_end_of_a_turn_reads_with_a_code_or_a_kind_that_this_version_does_not_know() {
+        let codes = [r#""NEW_CODE""#, "7", r#"{"deep": true}"#, "null"];
+        for code in codes {
+            let Record::TurnEnd { turn: 1, reason: Reason::Error { error } } = end(&format!(r#"{{"kind":"error","error":{{"message":"no","code":{code}}}}}"#)) else {
+                panic!("{code}")
+            };
+            assert!(error.code.is_none() && error.message == "no", "{code}");
+        }
+        assert!(matches!(end(r#"{"kind":"paused","until":3}"#), Record::TurnEnd { reason: Reason::Other, .. }));
+        assert!(matches!(end(r#"{"kind":"completed"}"#), Record::TurnEnd { reason: Reason::Completed, .. }));
+    }
+
+    #[test]
+    fn a_known_code_reads_and_writes_as_before() {
+        for (word, code) in [("MALFORMED_RESPONSE", "MalformedResponse"), ("NO_SERVICE", "Unserved(NoService)"), ("REFUSED", "Unserved(Refused)")] {
+            let text = format!(r#"{{"kind":"error","error":{{"message":"no","code":"{word}"}}}}"#);
+            let reason: Reason = serde_json::from_str(&text).unwrap();
+            let Reason::Error { error } = &reason else { panic!("{word}") };
+            assert_eq!(format!("{:?}", error.code.as_ref().unwrap()), code);
+            assert_eq!(serde_json::to_string(&reason).unwrap(), text);
+        }
+        let none = Reason::Error { error: Fault { message: "no".into(), code: None } };
+        assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"kind":"error","error":{"message":"no"}}"#);
     }
 }
