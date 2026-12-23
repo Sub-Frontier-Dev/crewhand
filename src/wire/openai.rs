@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{Answer, Collector, Lenient, Message, ReasoningForm, Request, Usage, mistral};
+use super::{Answer, Broken, Collector, Lenient, Message, ReasoningForm, Request, Usage, mistral};
 use crate::config::{Model, ReasoningHistory};
 
 /// The parameters of a family of servers that speak this format. A setting of the endpoint or of
@@ -343,23 +343,24 @@ impl Chunk {
         self.error.0.as_ref()?.get("message")?.as_str().map(str::to_string)
     }
 
-    pub(super) fn read_into(self, collector: &mut Collector) {
+    pub(super) fn read_into(self, collector: &mut Collector) -> Result<(), Broken> {
         collector.served(self.model.0, self.provider.0);
         if let Some(usage) = self.usage.0 {
             collector.reply.usage = usage.generic();
         }
-        let Some(choice) = self.choices.0.and_then(|choices| choices.into_iter().next()).and_then(|first| first.0) else { return };
+        let Some(choice) = self.choices.0.and_then(|choices| choices.into_iter().next()).and_then(|first| first.0) else { return Ok(()) };
         if let Some(delta) = choice.delta.0.or(choice.message.0) {
-            delta.read_into(collector);
+            delta.read_into(collector)?;
         }
         if let Some(finish) = choice.finish_reason.0 {
             collector.reply.finish = finish;
         }
+        Ok(())
     }
 }
 
 impl Delta {
-    fn read_into(self, collector: &mut Collector) {
+    fn read_into(self, collector: &mut Collector) -> Result<(), Broken> {
         let fields = [(ReasoningForm::ReasoningContent, self.reasoning_content), (ReasoningForm::Reasoning, self.reasoning), (ReasoningForm::ReasoningText, self.reasoning_text)];
         if let Some((form, text)) = fields.into_iter().find_map(|(form, text)| Some((form, text.0?))) {
             collector.reasoning(&text, form);
@@ -372,8 +373,11 @@ impl Delta {
         for call in self.tool_calls.0.into_iter().flatten() {
             let call = call.0.unwrap_or_default();
             let function = call.function.0.unwrap_or_default();
-            collector.call(call.index.0.and_then(|i| usize::try_from(i).ok()), call.id.0, function.name.0, function.arguments.0);
+            // An index that the computer cannot count to is past every limit.
+            let index = call.index.0.map(|i| usize::try_from(i).unwrap_or(usize::MAX));
+            collector.call(index, call.id.0, function.name.0, function.arguments.0)?;
         }
+        Ok(())
     }
 }
 

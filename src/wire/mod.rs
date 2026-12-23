@@ -245,6 +245,25 @@ pub fn without_tool_calls(body: &mut Value) {
     body["tool_choice"] = json!("none");
 }
 
+/// The most tool calls of one answer. The index of a call comes from the server, and each index
+/// up to the highest one takes a place in the answer, so the server must not choose it freely.
+pub const MOST_CALLS: usize = 256;
+
+/// An answer that the collector does not take, because it breaks a limit of the harness.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Broken {
+    /// A tool call at a place past `MOST_CALLS`.
+    CallIndex(usize),
+}
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Broken::CallIndex(index) => write!(f, "it has a tool call with the index {index}, and an answer has at most {MOST_CALLS} tool calls"),
+        }
+    }
+}
+
 /// The answer that the chunks of a stream make, one after the other.
 #[derive(Default)]
 pub struct Collector {
@@ -252,8 +271,9 @@ pub struct Collector {
 }
 
 impl Collector {
-    pub fn add(&mut self, chunk: Chunk) {
-        chunk.read_into(self);
+    /// Takes one chunk. After an error the answer is not complete, and the request has failed.
+    pub fn add(&mut self, chunk: Chunk) -> Result<(), Broken> {
+        chunk.read_into(self)
     }
 
     fn reasoning(&mut self, text: &str, form: ReasoningForm) {
@@ -273,17 +293,21 @@ impl Collector {
     }
 
     /// A part of the call at `index`. A server that gives no index sends each call whole.
-    fn call(&mut self, index: Option<usize>, id: Option<String>, name: Option<String>, arguments: Option<String>) {
+    fn call(&mut self, index: Option<usize>, id: Option<String>, name: Option<String>, arguments: Option<String>) -> Result<(), Broken> {
         let index = index.unwrap_or(self.reply.calls.len());
-        while self.reply.calls.len() <= index {
-            self.reply.calls.push(Call::default());
+        if index >= MOST_CALLS {
+            return Err(Broken::CallIndex(index));
         }
-        let Some(slot) = self.reply.calls.get_mut(index) else { return };
+        if self.reply.calls.len() <= index {
+            self.reply.calls.resize_with(index + 1, Call::default);
+        }
+        let Some(slot) = self.reply.calls.get_mut(index) else { return Ok(()) };
         if let Some(id) = id {
             slot.id = id;
         }
         slot.name.push_str(name.as_deref().unwrap_or_default());
         slot.arguments.push_str(arguments.as_deref().unwrap_or_default());
+        Ok(())
     }
 
     pub fn finish(mut self) -> Reply {

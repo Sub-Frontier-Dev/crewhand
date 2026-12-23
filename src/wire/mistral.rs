@@ -86,7 +86,7 @@ mod tests {
     fn read(chunks: &[Value]) -> Reply {
         let mut collector = Collector::default();
         for chunk in chunks {
-            collector.add(serde_json::from_value(chunk.clone()).unwrap());
+            collector.add(serde_json::from_value(chunk.clone()).unwrap()).unwrap();
         }
         collector.finish()
     }
