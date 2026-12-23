@@ -40,7 +40,7 @@ These rules take the parts of the [Microsoft Pragmatic Rust Guidelines](https://
 - One module has one job. Its first `//!` comment names the job, the rule that it owns and the users of that rule [M-MODULE-DOCS]. `src/config.rs` and `src/hooks/mod.rs` show the form.
 - `main.rs` calls `cli::main`. Logic lives in the library, where tests reach it.
 - Split a file over 1000 lines or a function over 60 lines by job before you add to it. Do the split in a commit of its own. clippy refuses a function over 60 lines outside tests, and CI refuses a file over 1000 lines.
-- Make an item `pub` only if another module uses it, or if it is part of the library API (`config`, `hooks`, `worker`, `cli`, `prompts`, `tools`). Inside the crate, prefer `pub(crate)` or `pub(super)`.
+- Make an item `pub` only if another module uses it, or if it is part of the library API (`config`, `hooks`, `worker`, `cli`, `prompts`, `tools`). Inside the crate, prefer `pub(crate)` or `pub(super)`. The compiler refuses a `pub` item that no user of the library can reach (`unreachable_pub` in `Cargo.toml`).
 - A limit, a field name or an exit status is a rule. It exists once, as a named constant of the module that owns it: `cli::USAGE`, `worker::TERMINATED`, `HookSpec::DEFAULT_TIMEOUT_SECS`.
 - One question has one function. Before you write a predicate or a helper, search for one that answers the same question: the home folder (`config::home`, `config::expand_home`), a child process (`process::run`), the kind of a tool name (`Tool::parse`).
 

@@ -65,3 +65,6 @@ unimplemented = "deny"
 unreachable = "deny"
 unwrap_used = "deny"
 wildcard_enum_match_arm = "deny"
+
+[lints.rust]
+unreachable_pub = "deny"

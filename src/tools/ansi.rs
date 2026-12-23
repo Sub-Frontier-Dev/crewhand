@@ -20,7 +20,7 @@ enum State {
     StrEscape,
 }
 
-pub struct Strip {
+pub(super) struct Strip {
     state: State,
     string_bytes: usize,
 }
@@ -35,7 +35,7 @@ const ESC: u8 = 0x1b;
 const BELL: u8 = 0x07;
 
 impl Strip {
-    pub fn filter(&mut self, data: &[u8]) -> Vec<u8> {
+    pub(super) fn filter(&mut self, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(data.len());
         for &byte in data {
             self.state = match self.state {

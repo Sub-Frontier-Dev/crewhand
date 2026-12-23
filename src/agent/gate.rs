@@ -10,11 +10,11 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 /// The place of an agent in the order: helpers by their start, the lead after all of them.
-pub type Rank = u64;
+pub(crate) type Rank = u64;
 
-pub const LEAD: Rank = Rank::MAX;
+pub(crate) const LEAD: Rank = Rank::MAX;
 
-pub struct Gate {
+pub(crate) struct Gate {
     parallel: usize,
     /// Each helper with its rank and whether it runs a turn now.
     helpers: Mutex<Vec<(Rank, Arc<AtomicBool>)>>,
@@ -22,11 +22,11 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub fn new(parallel: usize) -> Gate {
+    pub(crate) fn new(parallel: usize) -> Gate {
         Gate { parallel, helpers: Mutex::new(Vec::new()), changed: Notify::new() }
     }
 
-    pub fn add(&self, running: Arc<AtomicBool>) -> Rank {
+    pub(crate) fn add(&self, running: Arc<AtomicBool>) -> Rank {
         let mut helpers = crate::lock(&self.helpers);
         let rank = helpers.len() as Rank;
         helpers.push((rank, running));
@@ -34,13 +34,13 @@ impl Gate {
     }
 
     /// Wakes the agents that wait, after a helper started or ended a turn.
-    pub fn changed(&self) {
+    pub(crate) fn changed(&self) {
         self.changed.notify_waiters();
     }
 
     /// Waits until the agent of `rank` may start a step, or at most `most`: a helper whose turn
     /// lasts long must not hold the others back without end.
-    pub async fn wait(&self, rank: Rank, most: Duration) {
+    pub(crate) async fn wait(&self, rank: Rank, most: Duration) {
         #[expect(clippy::let_underscore_must_use, reason = "the caller goes on when its turn comes and also when the time is over")]
         let _ = tokio::time::timeout(most, self.turn(rank)).await;
     }
@@ -66,13 +66,13 @@ impl Gate {
 /// Says that a helper runs a turn, from its start until the end of the turn, also when the turn
 /// ends with a panic or the task of the helper is dropped. A flag that stayed set would hold the
 /// lead and the later helpers back.
-pub struct Running {
+pub(crate) struct Running {
     flag: Arc<AtomicBool>,
     gate: Arc<Gate>,
 }
 
 impl Running {
-    pub fn start(flag: Arc<AtomicBool>, gate: Arc<Gate>) -> Running {
+    pub(crate) fn start(flag: Arc<AtomicBool>, gate: Arc<Gate>) -> Running {
         flag.store(true, Ordering::SeqCst);
         gate.changed();
         Running { flag, gate }

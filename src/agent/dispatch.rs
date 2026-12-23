@@ -44,7 +44,7 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub fn refused(text: String) -> Output {
+    pub(super) fn refused(text: String) -> Output {
         Output { text, is_error: true, ran: false, changed: None }
     }
 }
