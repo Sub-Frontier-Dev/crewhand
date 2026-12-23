@@ -76,19 +76,21 @@ impl Agent {
 
     /// The helpers of a continued session, from its records. Each one waits for a message. A
     /// helper whose session cannot be read is left out, with a warning.
-    pub(crate) fn restore_helpers(&mut self, records: &[Value]) {
-        for record in records {
-            let (Some(child), Some(name), Some(tool)) = (record["childId"].as_str(), record["name"].as_str(), record["tool"].as_str()) else { continue };
-            let restored = Session::open(&self.shared.sessions, child).and_then(|(session, replay)| {
-                let mut agent = self.helper_agent(tool, session, replay.history)?;
+    pub(crate) fn restore_helpers(&mut self, records: &[crate::session::record::Helper]) {
+        // A record without one of these names no helper that could go on.
+        for record in records.iter().filter(|r| ![&r.child_id, &r.name, &r.tool].iter().any(|field| field.is_empty())) {
+            let name = &record.name;
+            let restored = Session::open(&self.shared.sessions, &record.child_id).and_then(|(session, replay)| {
+                let mut agent = self.helper_agent(&record.tool, session, replay.history)?;
                 agent.set_last_prompt(replay.last_prompt);
-                if let Some(folder) = record["cwd"].as_str().or(replay.cwd.as_deref()) {
-                    agent.set_cwd(folder);
+                let folder = record.cwd.as_ref().map(|folder| folder.to_string_lossy().into_owned()).or(replay.cwd);
+                if let Some(folder) = folder {
+                    agent.set_cwd(&folder);
                 }
                 Ok(agent)
             });
             match restored {
-                Ok(agent) => self.spawn_helper(agent, name.to_string(), record["label"].as_str().unwrap_or("").to_string(), false),
+                Ok(agent) => self.spawn_helper(agent, name.clone(), record.label.clone(), false),
                 Err(e) => eprintln!("crewhand: the helper {name} of this session cannot be continued: {e:#}"),
             }
         }

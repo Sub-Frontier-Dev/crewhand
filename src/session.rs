@@ -10,10 +10,14 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::wire::{Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Reply, Usage};
+
+pub(crate) mod record;
+
+use record::{Assistant, At, Content, Head, HeadKind, Helper, Line, Numbered, Part, Record, Role, Tokens};
 
 pub(crate) const FILE: &str = "session.v4.jsonl.zstd";
 
@@ -22,7 +26,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// Where a message in the user role comes from. The words are those of the session records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Source {
     /// The task, a message of the caller, or a message of a hook that makes the agent go on.
@@ -58,8 +62,16 @@ impl Session {
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot make the session folder {}", dir.display()))?;
         let file = OpenOptions::new().create(true).append(true).open(dir.join(FILE))?;
         let mut session = Session { id: id.clone(), file, seq: 0 };
-        session.line(&json!({"type": "session", "version": 4, "id": id, "createdAt": now_ms(), "cwd": cwd.to_string_lossy(),
-                             "isSeeded": false, "delegationDepth": u8::from(helper)}))?;
+        let head = Head {
+            kind: HeadKind::Session,
+            version: record::VERSION,
+            id,
+            created_at: now_ms(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            is_seeded: false,
+            delegation_depth: u8::from(helper),
+        };
+        session.line(&head)?;
         Ok(session)
     }
 
@@ -72,8 +84,10 @@ impl Session {
         Ok((Session { id: id.to_string(), file, seq: replay.next_seq }, replay))
     }
 
-    fn line(&mut self, value: &Value) -> Result<()> {
-        let mut text = serde_json::to_string(value)?;
+    fn line(&mut self, value: &impl Serialize) -> Result<()> {
+        // Through a JSON value, which keeps the keys of each object in the order of their names.
+        // The order of a file then does not depend on the order of the fields of a type.
+        let mut text = serde_json::to_string(&serde_json::to_value(value)?)?;
         text.push('\n');
         // One frame and one write for each record, so a reader never sees half of two records.
         self.file.write_all(&zstd::bulk::compress(text.as_bytes(), 1)?)?;
@@ -82,10 +96,10 @@ impl Session {
 
     /// Writes one record and gives its number. The typed methods below are the only callers, so
     /// that the record format lives in this module, next to its reader.
-    fn record(&mut self, kind: &str, data: Value) -> u64 {
+    fn record(&mut self, record: Record) -> u64 {
         let seq = self.seq;
         self.seq += 1;
-        if let Err(e) = self.line(&json!({"type": kind, "seq": seq, "time": now_ms(), "data": data})) {
+        if let Err(e) = self.line(&Line { seq, time: now_ms(), record }) {
             eprintln!("crewhand: cannot write the session: {e}");
         }
         seq
@@ -104,117 +118,126 @@ pub(crate) fn read_text(path: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn text_part(text: &str) -> Value {
-    json!([{"type": "text", "text": text}])
+fn tokens(usage: &Usage) -> Tokens {
+    Tokens { input_tokens: usage.input, output_tokens: usage.output, cache_read_tokens: usage.cached, reasoning_tokens: usage.reasoning }
 }
 
-/// `reasoningTokens` is there only when the server reported it, so a reader can tell a count of
-/// zero from no count.
-fn usage_json(usage: &Usage) -> Value {
-    let mut json = json!({"inputTokens": usage.input, "outputTokens": usage.output, "cacheReadTokens": usage.cached});
-    if let Some(reasoning) = usage.reasoning {
-        json["reasoningTokens"] = json!(reasoning);
-    }
-    json
+fn tool_message(call_id: &str, text: &str, is_error: bool) -> record::ToolMessage {
+    record::ToolMessage { role: Role::Tool, tool_call_id: call_id.to_string(), is_error, content: Content::of(text) }
 }
 
 /// One writer for each record kind. The fields are those that the readers of the format use.
 impl Session {
     pub(crate) fn system_message(&mut self, text: &str) {
-        self.record("system/message", json!({"turn": 1, "step": 1, "message": {"role": "system", "content": text_part(text)}}));
+        self.record(Record::SystemMessage(At { turn: 1, step: 1, message: record::Text { role: Role::System, content: Content::of(text) } }));
     }
 
     pub(crate) fn user_message(&mut self, text: &str, source: Source) -> u64 {
-        self.record("user/message", json!({"content": text_part(text), "role": "user", "source": {"kind": source}}))
+        self.record(Record::UserMessage(record::User { content: Content::of(text), role: Role::User, source: Some(record::SourceOf { kind: source }) }))
     }
 
     pub(crate) fn turn_start(&mut self, turn: u64) {
-        self.record("turn/start", json!({"turn": turn}));
+        self.record(Record::TurnStart { turn });
     }
 
-    pub(crate) fn turn_end(&mut self, turn: u64, reason: Value) {
-        self.record("turn/end", json!({"turn": turn, "reason": reason}));
+    pub(crate) fn turn_end(&mut self, turn: u64, reason: record::Reason) {
+        self.record(Record::TurnEnd { turn, reason });
     }
 
     pub(crate) fn step_start(&mut self, turn: u64, step: u64) {
-        self.record("step/start", json!({"turn": turn, "step": step}));
+        self.record(Record::StepStart { turn, step });
     }
 
     pub(crate) fn step_end(&mut self, turn: u64, step: u64) {
-        self.record("step/end", json!({"turn": turn, "step": step}));
+        self.record(Record::StepEnd { turn, step });
     }
 
-    pub(crate) fn request_header(&mut self, config: Value, tools: &[Value], window: u64) {
-        let (provider, model) = (config["provider"].clone(), config["model"].clone());
-        self.record("request/header", json!({"header": {"config": config, "tools": tools}}));
-        self.record("request/context", json!({"provider": provider, "model": model, "contextWindow": window}));
+    pub(crate) fn request_header(&mut self, config: record::RequestConfig, tools: &[Value], window: u64) {
+        let context = record::Context { provider: config.provider.clone(), model: config.model.clone(), context_window: window };
+        self.record(Record::RequestHeader { header: record::Header { config, tools: tools.to_vec() } });
+        self.record(Record::RequestContext(context));
     }
 
     /// An answer of the model, with the arguments of each call as they go back to the server, and
     /// the facts of its `reply`. A replay reads the same answer back.
     pub(crate) fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply) -> u64 {
-        let form = reply.reasoning_form.map_or(json!(""), |form| json!(form));
-        let mut data = json!({"turn": turn, "step": step, "message": {"role": "assistant", "content": Part::all(answer)}, "usage": usage_json(&reply.usage),
-                              "finishReason": reply.finish, "reasoningField": form});
-        // Only what the server named, so that a reader can tell a name from no name.
-        for (field, name) in [("servedModel", &reply.served.model), ("servedProvider", &reply.served.provider)] {
-            if let Some(name) = name {
-                data[field] = json!(name);
-            }
-        }
-        self.record("assistant/message", data)
+        let message = record::Answered { role: Role::Assistant, content: parts_of(answer).into_iter().map(|part| Lenient(Some(part))).collect() };
+        self.record(Record::AssistantMessage(Box::new(Assistant {
+            turn,
+            step,
+            message,
+            usage: tokens(&reply.usage),
+            finish_reason: reply.finish.clone(),
+            reasoning_field: reply.reasoning_form,
+            served_model: reply.served.model.clone(),
+            served_provider: reply.served.provider.clone(),
+        })))
     }
 
     /// A tool call with its raw arguments, as the model wrote them. No replay reads it.
     pub(crate) fn tool_call(&mut self, turn: u64, step: u64, id: &str, name: &str, arguments: &str) {
-        self.record("tool/call", json!({"turn": turn, "step": step, "callId": id, "name": name, "arguments": arguments}));
+        self.record(Record::ToolCall(record::Called { turn, step, call_id: id.to_string(), name: name.to_string(), arguments: arguments.to_string() }));
     }
 
     /// The result of a call. `changed` are the arguments that it ran with, if they are not those
     /// of the call.
     pub(crate) fn tool_result(&mut self, turn: u64, step: u64, call_id: &str, text: &str, is_error: bool, changed: Option<&Value>) -> u64 {
-        let mut data = json!({"turn": turn, "step": step, "message": {"role": "tool", "toolCallId": call_id, "isError": is_error, "content": text_part(text)}});
-        if let Some(arguments) = changed {
-            data["arguments"] = arguments.clone();
-        }
-        self.record("tool/result", data)
+        let message = tool_message(call_id, text, is_error);
+        self.record(Record::ToolResult(record::ToolResult { turn: Some(turn), step: Some(step), message, arguments: changed.cloned(), replaces: None, surface_op: None }))
     }
 
     pub(crate) fn tool_result_pruned(&mut self, old: u64, call_id: &str, text: &str) {
-        self.record("compaction/prune", json!({"shadowedRange": {"start": old, "end": old}, "shadowedSeqs": [old]}));
-        self.record(
-            "tool/result",
-            json!({"replaces": old, "surfaceOp": {"op": "replace", "startSeq": old, "endSeq": old},
-                   "message": {"role": "tool", "toolCallId": call_id, "isError": false, "content": text_part(text)}}),
-        );
+        self.record(Record::CompactionPrune(record::Pruned { shadowed_range: record::Span { start: old, end: old }, shadowed_seqs: vec![old] }));
+        let surface_op = Some(record::SurfaceOp { op: "replace".into(), start_seq: old, end_seq: old });
+        self.record(Record::ToolResult(record::ToolResult {
+            turn: None,
+            step: None,
+            message: tool_message(call_id, text, false),
+            arguments: None,
+            replaces: Some(old),
+            surface_op,
+        }));
     }
 
     pub(crate) fn compaction_start(&mut self, id: &str, turn: u64) {
-        self.record("compaction/start", json!({"compactionId": id, "turn": turn}));
+        self.record(Record::CompactionStart(record::Compaction { compaction_id: id.to_string(), turn }));
     }
 
     pub(crate) fn compaction_end(&mut self, id: &str, turn: u64, failed: bool) {
-        self.record("compaction/end", json!({"compactionId": id, "turn": turn, "failed": failed}));
+        self.record(Record::CompactionEnd(record::CompactionEnd { compaction_id: id.to_string(), turn, failed }));
     }
 
     /// The summary of a compaction. The history keeps the records `kept`, after the checkpoint.
     pub(crate) fn compaction_summary(&mut self, id: &str, summary: &str, usage: &Usage, kept: &[u64], checkpoint: &str) -> u64 {
-        self.record(
-            "compaction/summary",
-            json!({"compactionId": id, "summary": text_part(summary), "usage": usage_json(usage), "keptSeqs": kept, "insertAfter": null, "checkpoint": checkpoint}),
-        )
+        self.record(Record::CompactionSummary(record::Summary {
+            compaction_id: id.to_string(),
+            summary: Content::of(summary),
+            usage: tokens(usage),
+            kept_seqs: kept.to_vec(),
+            insert_after: None,
+            checkpoint: checkpoint.to_string(),
+        }))
     }
 
     pub(crate) fn todo_write(&mut self, todos: &Value) {
-        self.record("todo/write", json!({"todos": todos}));
+        self.record(Record::TodoWrite { todos: todos.clone() });
     }
 
     pub(crate) fn agent_cwd(&mut self, cwd: &Path) {
-        self.record("agent/cwd", json!({"cwd": cwd}));
+        self.record(Record::AgentCwd { cwd: cwd.to_path_buf() });
     }
 
     pub(crate) fn subagent_catalog(&mut self, child: &str, name: &str, label: &str, tool: &str, cwd: &Path) {
-        self.record("subagent/catalog", json!({"version": 3, "childId": child, "name": name, "label": label, "mode": "continuable", "tool": tool, "cwd": cwd}));
+        let helper = Helper {
+            version: 3,
+            child_id: child.to_string(),
+            name: name.to_string(),
+            label: label.to_string(),
+            mode: "continuable".into(),
+            tool: tool.to_string(),
+            cwd: Some(cwd.to_path_buf()),
+        };
+        self.record(Record::SubagentCatalog(helper));
     }
 }
 
@@ -223,52 +246,32 @@ pub(crate) struct Replay {
     pub history: Vec<Held>,
     pub next_seq: u64,
     pub last_prompt: u64,
-    pub helpers: Vec<Value>,
+    pub helpers: Vec<Helper>,
     pub cwd: Option<String>,
 }
 
-fn text_parts(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => String::new(),
-    }
-}
-
-/// A part of the content of an assistant record.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-enum Part {
-    Reasoning { text: String },
-    Text { text: String },
-    ToolCall { id: String, name: String, arguments: String },
-}
-
-impl Part {
-    fn all(answer: &Answer) -> Vec<Part> {
-        let reasoning = answer.reasoning.iter().filter(|r| !r.text.is_empty()).map(|r| Part::Reasoning { text: r.text.clone() });
-        let text = (!answer.text.is_empty()).then(|| Part::Text { text: answer.text.clone() });
-        let calls = answer.calls.iter().map(|c| Part::ToolCall { id: c.id.clone(), name: c.name.clone(), arguments: c.arguments.clone() });
-        reasoning.chain(text).chain(calls).collect()
-    }
+/// The parts of an answer in the order of a record: the reasoning, the text, the calls.
+fn parts_of(answer: &Answer) -> Vec<Part> {
+    let reasoning = answer.reasoning.iter().filter(|r| !r.text.is_empty()).map(|r| Part::Reasoning { text: r.text.clone() });
+    let text = (!answer.text.is_empty()).then(|| Part::Text { text: answer.text.clone() });
+    let calls = answer.calls.iter().map(|c| Part::ToolCall { id: c.id.clone(), name: c.name.clone(), arguments: c.arguments.clone() });
+    reasoning.chain(text).chain(calls).collect()
 }
 
 /// The message of an assistant record. Its reasoning keeps the form that the server used: a model
 /// that sees earlier turns without their reasoning stops to reason. A record without a form has
 /// the default form.
-pub(crate) fn assistant_message(content: &Value, reasoning_field: &str) -> Message {
-    // A Lenient value takes any JSON, so this never fails.
-    let parts: Lenient<Vec<Lenient<Part>>> = Lenient::deserialize(content).unwrap_or_default();
+pub(crate) fn assistant_message(parts: Vec<Lenient<Part>>, form: Option<ReasoningForm>) -> Message {
     let mut answer = Answer::default();
     let mut reasoning = String::new();
-    for part in parts.0.into_iter().flatten().filter_map(|part| part.0) {
+    for part in parts.into_iter().filter_map(|part| part.0) {
         match part {
             Part::Reasoning { text } => reasoning.push_str(&text),
             Part::Text { text } => answer.text.push_str(&text),
             Part::ToolCall { id, name, arguments } => answer.calls.push(Call { id, name, arguments }),
         }
     }
-    answer.reasoning = Reasoning::of(&reasoning, ReasoningForm::parse(reasoning_field));
+    answer.reasoning = Reasoning::of(&reasoning, form);
     Message::Assistant(answer)
 }
 
@@ -276,49 +279,59 @@ impl Replay {
     pub(crate) fn of(text: &str) -> Replay {
         let mut replay = Replay::default();
         for line in text.lines() {
-            let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
-            let seq = record["seq"].as_u64().unwrap_or(0);
-            if record["seq"].is_u64() {
-                replay.next_seq = replay.next_seq.max(seq + 1);
-            }
-            let data = &record["data"];
-            let held = |message| Held { seq, message };
-            match record["type"].as_str().unwrap_or("") {
-                "user/message" => replay.history.push(held(Message::user(text_parts(&data["content"])))),
-                "assistant/message" => {
-                    replay.history.push(held(assistant_message(&data["message"]["content"], data["reasoningField"].as_str().unwrap_or(""))));
-                    let usage = &data["usage"];
-                    replay.last_prompt = usage["inputTokens"].as_u64().unwrap_or(0) + usage["cacheReadTokens"].as_u64().unwrap_or(0);
+            let Ok(Line { seq, record, .. }) = serde_json::from_str::<Line>(line) else {
+                // A record that this version cannot read still has its number.
+                if let Ok(Numbered { seq: Lenient(Some(seq)) }) = serde_json::from_str::<Numbered>(line) {
+                    replay.next_seq = replay.next_seq.max(seq + 1);
                 }
-                "tool/result" if data["replaces"].is_u64() => {
-                    // A pruned result takes the place of the full one.
-                    let old = data["replaces"].as_u64();
-                    if let Some(Held { message: Message::Tool { text, .. }, .. }) = replay.history.iter_mut().find(|h| Some(h.seq) == old) {
-                        *text = text_parts(&data["message"]["content"]);
-                    }
-                }
-                "subagent/catalog" => replay.helpers.push(data.clone()),
-                "agent/cwd" => replay.cwd = data["cwd"].as_str().map(str::to_string),
-                "tool/result" => {
-                    let m = &data["message"];
-                    let call_id = m["toolCallId"].as_str().unwrap_or_default().to_string();
-                    replay.history.push(held(Message::Tool { call_id, text: text_parts(&m["content"]) }));
-                }
-                "compaction/summary" => {
-                    let kept: Vec<u64> = data["keptSeqs"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
-                    replay.history.retain(|h| kept.contains(&h.seq));
-                    // The summary stands after the task, before the newest messages that stay.
-                    let after = data["insertAfter"].as_u64();
-                    let at = replay.history.iter().position(|h| Some(h.seq) == after).map_or(0, |i| i + 1);
-                    let text = data["checkpoint"].as_str().unwrap_or("").to_string();
-                    replay.history.insert(at, held(Message::user(text)));
-                    replay.last_prompt = 0;
-                }
-                _ => {}
-            }
+                continue;
+            };
+            replay.next_seq = replay.next_seq.max(seq + 1);
+            replay.take(seq, record);
         }
         replay.close_open_calls();
         replay
+    }
+
+    fn take(&mut self, seq: u64, record: Record) {
+        let held = |message| Held { seq, message };
+        match record {
+            Record::UserMessage(user) => self.history.push(held(Message::user(user.content.text()))),
+            Record::AssistantMessage(assistant) => {
+                self.last_prompt = assistant.usage.input_tokens + assistant.usage.cache_read_tokens;
+                self.history.push(held(assistant_message(assistant.message.content, assistant.reasoning_field)));
+            }
+            Record::ToolResult(result) => match result.replaces {
+                // A pruned result takes the place of the full one.
+                Some(old) => {
+                    if let Some(Held { message: Message::Tool { text, .. }, .. }) = self.history.iter_mut().find(|h| h.seq == old) {
+                        *text = result.message.content.text();
+                    }
+                }
+                None => self.history.push(held(Message::Tool { call_id: result.message.tool_call_id, text: result.message.content.text() })),
+            },
+            Record::SubagentCatalog(helper) => self.helpers.push(helper),
+            Record::AgentCwd { cwd } => self.cwd = Some(cwd.to_string_lossy().into_owned()),
+            Record::CompactionSummary(summary) => {
+                self.history.retain(|h| summary.kept_seqs.contains(&h.seq));
+                // The summary stands after the task, before the newest messages that stay.
+                let at = self.history.iter().position(|h| Some(h.seq) == summary.insert_after).map_or(0, |i| i + 1);
+                self.history.insert(at, held(Message::user(summary.checkpoint)));
+                self.last_prompt = 0;
+            }
+            Record::SystemMessage(_)
+            | Record::TurnStart { .. }
+            | Record::TurnEnd { .. }
+            | Record::StepStart { .. }
+            | Record::StepEnd { .. }
+            | Record::RequestHeader { .. }
+            | Record::RequestContext(_)
+            | Record::ToolCall(_)
+            | Record::CompactionPrune(_)
+            | Record::CompactionStart(_)
+            | Record::CompactionEnd(_)
+            | Record::TodoWrite { .. } => {}
+        }
     }
 
     /// A tool call without a result, from a stop in the middle of a step, gets one. The API
@@ -350,32 +363,35 @@ impl Replay {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::wire::Served;
+
+    fn message(parts: &Value, form: &str) -> Message {
+        assistant_message(serde_json::from_value(parts.clone()).unwrap(), ReasoningForm::parse(form))
+    }
 
     #[test]
     fn the_reasoning_of_a_record_goes_back_in_the_form_of_its_server() {
         let parts = json!([{"type": "reasoning", "text": "why"}, {"type": "text", "text": "answer"}, {"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
         let calls = json!([{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]);
         let thinking = json!({"type": "thinking", "thinking": [{"type": "text", "text": "why"}]});
-        assert_eq!(assistant_message(&parts, "thinking").json(), json!({"role": "assistant", "content": [thinking, {"type": "text", "text": "answer"}], "tool_calls": calls}));
-        assert_eq!(assistant_message(&parts, "reasoning").json(), json!({"role": "assistant", "content": "answer", "reasoning": "why", "tool_calls": calls}));
-        assert_eq!(assistant_message(&parts, "").json(), json!({"role": "assistant", "content": "answer", "reasoning_content": "why", "tool_calls": calls}));
+        assert_eq!(message(&parts, "thinking").json(), json!({"role": "assistant", "content": [thinking, {"type": "text", "text": "answer"}], "tool_calls": calls}));
+        assert_eq!(message(&parts, "reasoning").json(), json!({"role": "assistant", "content": "answer", "reasoning": "why", "tool_calls": calls}));
+        assert_eq!(message(&parts, "").json(), json!({"role": "assistant", "content": "answer", "reasoning_content": "why", "tool_calls": calls}));
         let only_call = json!([{"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"}]);
-        assert_eq!(assistant_message(&only_call, "thinking").json(), json!({"role": "assistant", "content": null, "tool_calls": calls}));
-        assert_eq!(
-            assistant_message(&json!([{"type": "reasoning", "text": "why"}]), "reasoning_content").json(),
-            json!({"role": "assistant", "content": "", "reasoning_content": "why"})
-        );
+        assert_eq!(message(&only_call, "thinking").json(), json!({"role": "assistant", "content": null, "tool_calls": calls}));
+        assert_eq!(message(&json!([{"type": "reasoning", "text": "why"}]), "reasoning_content").json(), json!({"role": "assistant", "content": "", "reasoning_content": "why"}));
     }
 
     #[test]
     fn an_answer_without_a_call_has_a_text_even_if_it_is_empty() {
         let thought = json!({"type": "reasoning", "text": "PLAN-1"});
         let call = json!({"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"});
-        assert_eq!(assistant_message(&json!([thought]), "reasoning").json(), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
-        assert_eq!(assistant_message(&json!([]), "").json(), json!({"role": "assistant", "content": ""}));
-        assert_eq!(assistant_message(&json!([thought, call]), "").json()["content"], Value::Null);
+        assert_eq!(message(&json!([thought]), "reasoning").json(), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
+        assert_eq!(message(&json!([]), "").json(), json!({"role": "assistant", "content": ""}));
+        assert_eq!(message(&json!([thought, call]), "").json()["content"], Value::Null);
     }
 
     #[test]
@@ -446,7 +462,7 @@ mod tests {
     fn records_are_zstd_frames_that_zstd_reads_as_one_text() {
         let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
-        s.record("user/message", json!({"content": [{"type": "text", "text": "<!-- mark -->"}]}));
+        s.user_message("<!-- mark -->", Source::User);
         let path = root.join(&s.id).join(FILE);
         let text = read_text(&path).unwrap();
         assert_eq!(text.lines().count(), 2);
@@ -469,7 +485,7 @@ mod tests {
         s.turn_start(1);
         let task = s.user_message("task", Source::User);
         s.step_start(1, 1);
-        s.request_header(json!({"model": "m"}), &[], 1000);
+        s.request_header(record::RequestConfig { provider: "p".into(), model: "m".into(), reasoning_effort: None, max_tokens: None }, &[], 1000);
         let reply = Reply { reasoning: "plan".into(), reasoning_form: Some(ReasoningForm::ReasoningContent), ..Default::default() };
         let call = Call { id: "c1".into(), name: "read".into(), arguments: "{}".into() };
         s.assistant(1, 1, &Answer { reasoning: Reasoning::of("plan", reply.reasoning_form), calls: vec![call], ..Answer::default() }, &reply);
@@ -484,7 +500,7 @@ mod tests {
         s.compaction_summary("k", "sum", &Usage::default(), &[long], "CHECKPOINT");
         s.compaction_end("k", 1, false);
         let after = s.user_message("again", Source::RuntimeContext);
-        s.turn_end(1, json!({"kind": "completed"}));
+        s.turn_end(1, record::Reason::Completed);
         let (_, replay) = Session::open(&root, &s.id).unwrap();
         let shown: Vec<(String, String)> =
             replay.history.iter().map(|h| (h.message.json()["role"].as_str().unwrap().to_string(), h.message.json()["content"].to_string())).collect();
@@ -492,12 +508,76 @@ mod tests {
         assert_eq!(shown, expected);
         assert!(task < long && long < after);
         assert_eq!(replay.cwd.as_deref(), Some("/w/sub"));
-        assert_eq!(replay.helpers[0]["tool"], "start_researcher");
+        assert_eq!(replay.helpers[0].tool, "start_researcher");
         let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
         for kind in ["system/message", "request/header", "request/context", "assistant/message", "tool/call", "todo/write", "compaction/prune", "turn/end"] {
             assert!(text.contains(&format!("\"type\":\"{kind}\"")), "{kind}");
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn each_line_that_the_writer_makes_is_a_record_of_the_format() {
+        let root = std::env::temp_dir().join(format!("crewhand-format-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), true).unwrap();
+        s.system_message("system");
+        s.turn_start(1);
+        s.user_message("task", Source::Notice);
+        s.step_start(1, 1);
+        s.request_header(
+            record::RequestConfig { provider: "p".into(), model: "m".into(), reasoning_effort: Some("high".into()), max_tokens: Some(7) },
+            &[json!({"name": "read"})],
+            1000,
+        );
+        let call = Call { id: "c1".into(), name: "read".into(), arguments: "{}".into() };
+        s.assistant(1, 1, &Answer { text: "t".into(), reasoning: Reasoning::of("plan", None), calls: vec![call] }, &Reply::default());
+        s.tool_call(1, 1, "c1", "read", "{}");
+        let result = s.tool_result(1, 1, "c1", "long", true, Some(&json!({"file_path": "/y"})));
+        s.tool_result_pruned(result, "c1", "short");
+        s.step_end(1, 1);
+        s.todo_write(&json!([{"content": "x", "status": "pending"}]));
+        s.agent_cwd(Path::new("/w/sub"));
+        s.subagent_catalog("u1", "res-a", "find", "start_researcher", Path::new("/w"));
+        s.compaction_start("k", 1);
+        s.compaction_summary("k", "sum", &Usage { input: 1, output: 2, cached: 3, reasoning: Some(4) }, &[result], "CHECKPOINT");
+        s.compaction_end("k", 1, true);
+        let fault = record::Fault { message: "no".into(), code: Some(record::Code::Unserved(crate::llm::Why::NoService)) };
+        s.turn_end(1, record::Reason::Error { error: fault });
+        let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
+        let mut lines = text.lines();
+        let head: Head = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!((head.version, head.delegation_depth, head.cwd.as_str()), (record::VERSION, 1, "/w"));
+        let mut kinds = Vec::new();
+        for (at, line) in lines.enumerate() {
+            let read: Line = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
+            assert_eq!(read.seq, at as u64, "the records count from 0");
+            // What was read writes the same line again: no field got lost on the way.
+            assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::from_str::<Value>(line).unwrap());
+            kinds.push(serde_json::from_str::<Value>(line).unwrap()["type"].as_str().unwrap().to_string());
+        }
+        let expected = "system/message turn/start user/message step/start request/header request/context assistant/message tool/call tool/result compaction/prune tool/result \
+                        step/end todo/write agent/cwd subagent/catalog compaction/start compaction/summary compaction/end turn/end";
+        assert_eq!(kinds, expected.split_whitespace().collect::<Vec<_>>());
+        assert!(text.contains(r#""error":{"code":"NO_SERVICE","message":"no"}"#), "{text}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_record_that_this_version_cannot_read_is_left_out_and_keeps_its_number() {
+        let lines = [
+            r#"{"type":"session","version":4,"id":"session-1"}"#,
+            r#"{"type":"user/message","seq":1,"data":{"content":"one text"}}"#,
+            r#"{"type":"future/kind","seq":2,"data":{"anything":true}}"#,
+            r#"{"type":"user/message","seq":3,"data":{"content":7}}"#,
+            r#"{"type":"tool/result","seq":"4","data":{"message":{"toolCallId":"c1"}}}"#,
+            r#"{"type":"assistant/message","seq":5,"data":{"message":{"content":[{"type":"text","text":"a"},{"type":"future-part","x":1},{"type":"text"}]},"new":"field"}}"#,
+            r#"{"seq":9}"#,
+            r#"[1, 2]"#,
+        ];
+        let replay = Replay::of(&lines.join("\n"));
+        let texts: Vec<Value> = replay.history.iter().map(|h| h.message.json()["content"].clone()).collect();
+        assert_eq!(texts, [json!("one text"), json!("a")], "a text as one piece counts, and a part of an unknown kind loses only itself");
+        assert_eq!(replay.next_seq, 10, "the number of a record counts also when the record does not");
     }
 
     #[test]
@@ -522,7 +602,7 @@ mod tests {
         assert_eq!(messages[2]["reasoning"], "plan", "the reasoning goes back in its field");
         assert_eq!(messages[3]["tool_call_id"], "c1");
         assert_eq!(messages[3]["content"], "short", "the pruned result");
-        assert_eq!(replay.helpers[0]["name"], "res-a");
+        assert_eq!(replay.helpers[0].name, "res-a");
         assert_eq!(replay.next_seq, 10);
         assert_eq!(replay.last_prompt, 10);
     }

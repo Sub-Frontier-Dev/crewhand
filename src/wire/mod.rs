@@ -332,6 +332,13 @@ impl<T> Default for Lenient<T> {
     }
 }
 
+/// A value that is there is written as it is, so that a writer and a reader share one type.
+impl<T: Serialize> Serialize for Lenient<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
 impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Lenient<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Lenient<T>, D::Error> {
         let value = Value::deserialize(deserializer)?;
