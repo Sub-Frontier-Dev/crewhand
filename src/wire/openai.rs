@@ -247,7 +247,7 @@ fn assistant(answer: &Answer, placement: Placement) -> WireMessage<'_> {
 /// One event of a stream, or a whole answer.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub struct Chunk {
+pub(crate) struct Chunk {
     choices: Lenient<Vec<Lenient<ChunkChoice>>>,
     usage: Lenient<RawUsage>,
     error: Lenient<Map<String, Value>>,
@@ -334,12 +334,12 @@ impl RawUsage {
 
 impl Chunk {
     /// The error that the server sent in place of an answer.
-    pub fn error(&self) -> Option<Value> {
+    pub(crate) fn error(&self) -> Option<Value> {
         self.error.0.clone().map(Value::Object)
     }
 
     /// The `message` of the error that the server sent.
-    pub fn error_message(&self) -> Option<String> {
+    pub(crate) fn error_message(&self) -> Option<String> {
         self.error.0.as_ref()?.get("message")?.as_str().map(str::to_string)
     }
 

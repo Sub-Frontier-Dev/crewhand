@@ -17,7 +17,7 @@ const THRESHOLDS: [u32; 3] = [GENTLE, 5, LAST];
 const PREVIEW: usize = 500;
 
 #[derive(Debug, PartialEq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     Run,
     /// Run the call, then give the model this note.
     RunWithNote(String),
@@ -26,7 +26,7 @@ pub enum Verdict {
 }
 
 #[derive(Default)]
-pub struct Guard {
+pub(crate) struct Guard {
     counts: HashMap<String, u32>,
 }
 
@@ -39,11 +39,11 @@ fn preview(canonical: &str) -> String {
 }
 
 impl Guard {
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.counts.clear();
     }
 
-    pub fn observe(&mut self, tool: &str, args: &Value, prompts: &Prompts) -> Verdict {
+    pub(crate) fn observe(&mut self, tool: &str, args: &Value, prompts: &Prompts) -> Verdict {
         // serde_json keeps the keys of an object sorted, so the order of the model does not count.
         let canonical = args.to_string();
         let count = self.counts.entry(format!("{tool}\n{canonical}")).or_insert(0);

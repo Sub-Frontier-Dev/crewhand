@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 /// process never holds a handle of it open for writing. Tests run in threads, and a thread that
 /// forks copies each open handle into its child until the child starts its program. A script
 /// that such a child holds open for writing cannot start ("Text file busy").
-pub fn script(path: &Path, text: &str) {
+pub(crate) fn script(path: &Path, text: &str) {
     let mut tee = Command::new("tee").arg(path).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("tee starts");
     tee.stdin.take().expect("tee has a piped input").write_all(text.as_bytes()).expect("tee takes the text");
     assert!(tee.wait().expect("tee ends").success(), "tee could not write {}", path.display());

@@ -15,16 +15,16 @@ use serde_json::{Value, json};
 
 use crate::wire::{Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Reply, Usage};
 
-pub const FILE: &str = "session.v4.jsonl.zstd";
+pub(crate) const FILE: &str = "session.v4.jsonl.zstd";
 
-pub fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Where a message in the user role comes from. The words are those of the session records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Source {
+pub(crate) enum Source {
     /// The task, a message of the caller, or a message of a hook that makes the agent go on.
     User,
     Instructions,
@@ -36,14 +36,14 @@ pub enum Source {
     Image,
 }
 
-pub struct Session {
+pub(crate) struct Session {
     pub id: String,
     file: File,
     seq: u64,
 }
 
 #[derive(Clone, Debug)]
-pub struct Held {
+pub(crate) struct Held {
     pub seq: u64,
     pub message: Message,
 }
@@ -51,7 +51,7 @@ pub struct Held {
 impl Session {
     /// A new session. A helper gets a folder without the `session-` prefix, so that a search for
     /// the session of a worker never finds a helper.
-    pub fn create(sessions: &Path, cwd: &Path, helper: bool) -> Result<Session> {
+    pub(crate) fn create(sessions: &Path, cwd: &Path, helper: bool) -> Result<Session> {
         let uuid = uuid::Uuid::new_v4().to_string();
         let id = if helper { uuid.clone() } else { format!("session-{uuid}") };
         let dir = sessions.join(&id);
@@ -63,7 +63,7 @@ impl Session {
         Ok(session)
     }
 
-    pub fn open(sessions: &Path, id: &str) -> Result<(Session, Replay)> {
+    pub(crate) fn open(sessions: &Path, id: &str) -> Result<(Session, Replay)> {
         let dir = sessions.join(id);
         let path = dir.join(FILE);
         let text = read_text(&path).with_context(|| format!("no session {id} in {}", sessions.display()))?;
@@ -94,7 +94,7 @@ impl Session {
 
 /// The text of a session file. A frame that a crash cut off ends the text, and the records before
 /// it stay.
-pub fn read_text(path: &Path) -> Result<String> {
+pub(crate) fn read_text(path: &Path) -> Result<String> {
     use std::io::Read;
     let file = File::open(path)?;
     let mut decoder = zstd::stream::read::Decoder::new(file)?;
@@ -120,31 +120,31 @@ fn usage_json(usage: &Usage) -> Value {
 
 /// One writer for each record kind. The fields are those that the readers of the format use.
 impl Session {
-    pub fn system_message(&mut self, text: &str) {
+    pub(crate) fn system_message(&mut self, text: &str) {
         self.record("system/message", json!({"turn": 1, "step": 1, "message": {"role": "system", "content": text_part(text)}}));
     }
 
-    pub fn user_message(&mut self, text: &str, source: Source) -> u64 {
+    pub(crate) fn user_message(&mut self, text: &str, source: Source) -> u64 {
         self.record("user/message", json!({"content": text_part(text), "role": "user", "source": {"kind": source}}))
     }
 
-    pub fn turn_start(&mut self, turn: u64) {
+    pub(crate) fn turn_start(&mut self, turn: u64) {
         self.record("turn/start", json!({"turn": turn}));
     }
 
-    pub fn turn_end(&mut self, turn: u64, reason: Value) {
+    pub(crate) fn turn_end(&mut self, turn: u64, reason: Value) {
         self.record("turn/end", json!({"turn": turn, "reason": reason}));
     }
 
-    pub fn step_start(&mut self, turn: u64, step: u64) {
+    pub(crate) fn step_start(&mut self, turn: u64, step: u64) {
         self.record("step/start", json!({"turn": turn, "step": step}));
     }
 
-    pub fn step_end(&mut self, turn: u64, step: u64) {
+    pub(crate) fn step_end(&mut self, turn: u64, step: u64) {
         self.record("step/end", json!({"turn": turn, "step": step}));
     }
 
-    pub fn request_header(&mut self, config: Value, tools: &[Value], window: u64) {
+    pub(crate) fn request_header(&mut self, config: Value, tools: &[Value], window: u64) {
         let (provider, model) = (config["provider"].clone(), config["model"].clone());
         self.record("request/header", json!({"header": {"config": config, "tools": tools}}));
         self.record("request/context", json!({"provider": provider, "model": model, "contextWindow": window}));
@@ -152,7 +152,7 @@ impl Session {
 
     /// An answer of the model, with the arguments of each call as they go back to the server, and
     /// the facts of its `reply`. A replay reads the same answer back.
-    pub fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply) -> u64 {
+    pub(crate) fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply) -> u64 {
         let form = reply.reasoning_form.map_or(json!(""), |form| json!(form));
         let mut data = json!({"turn": turn, "step": step, "message": {"role": "assistant", "content": Part::all(answer)}, "usage": usage_json(&reply.usage),
                               "finishReason": reply.finish, "reasoningField": form});
@@ -166,13 +166,13 @@ impl Session {
     }
 
     /// A tool call with its raw arguments, as the model wrote them. No replay reads it.
-    pub fn tool_call(&mut self, turn: u64, step: u64, id: &str, name: &str, arguments: &str) {
+    pub(crate) fn tool_call(&mut self, turn: u64, step: u64, id: &str, name: &str, arguments: &str) {
         self.record("tool/call", json!({"turn": turn, "step": step, "callId": id, "name": name, "arguments": arguments}));
     }
 
     /// The result of a call. `changed` are the arguments that it ran with, if they are not those
     /// of the call.
-    pub fn tool_result(&mut self, turn: u64, step: u64, call_id: &str, text: &str, is_error: bool, changed: Option<&Value>) -> u64 {
+    pub(crate) fn tool_result(&mut self, turn: u64, step: u64, call_id: &str, text: &str, is_error: bool, changed: Option<&Value>) -> u64 {
         let mut data = json!({"turn": turn, "step": step, "message": {"role": "tool", "toolCallId": call_id, "isError": is_error, "content": text_part(text)}});
         if let Some(arguments) = changed {
             data["arguments"] = arguments.clone();
@@ -180,7 +180,7 @@ impl Session {
         self.record("tool/result", data)
     }
 
-    pub fn tool_result_pruned(&mut self, old: u64, call_id: &str, text: &str) {
+    pub(crate) fn tool_result_pruned(&mut self, old: u64, call_id: &str, text: &str) {
         self.record("compaction/prune", json!({"shadowedRange": {"start": old, "end": old}, "shadowedSeqs": [old]}));
         self.record(
             "tool/result",
@@ -189,37 +189,37 @@ impl Session {
         );
     }
 
-    pub fn compaction_start(&mut self, id: &str, turn: u64) {
+    pub(crate) fn compaction_start(&mut self, id: &str, turn: u64) {
         self.record("compaction/start", json!({"compactionId": id, "turn": turn}));
     }
 
-    pub fn compaction_end(&mut self, id: &str, turn: u64, failed: bool) {
+    pub(crate) fn compaction_end(&mut self, id: &str, turn: u64, failed: bool) {
         self.record("compaction/end", json!({"compactionId": id, "turn": turn, "failed": failed}));
     }
 
     /// The summary of a compaction. The history keeps the records `kept`, after the checkpoint.
-    pub fn compaction_summary(&mut self, id: &str, summary: &str, usage: &Usage, kept: &[u64], checkpoint: &str) -> u64 {
+    pub(crate) fn compaction_summary(&mut self, id: &str, summary: &str, usage: &Usage, kept: &[u64], checkpoint: &str) -> u64 {
         self.record(
             "compaction/summary",
             json!({"compactionId": id, "summary": text_part(summary), "usage": usage_json(usage), "keptSeqs": kept, "insertAfter": null, "checkpoint": checkpoint}),
         )
     }
 
-    pub fn todo_write(&mut self, todos: &Value) {
+    pub(crate) fn todo_write(&mut self, todos: &Value) {
         self.record("todo/write", json!({"todos": todos}));
     }
 
-    pub fn agent_cwd(&mut self, cwd: &Path) {
+    pub(crate) fn agent_cwd(&mut self, cwd: &Path) {
         self.record("agent/cwd", json!({"cwd": cwd}));
     }
 
-    pub fn subagent_catalog(&mut self, child: &str, name: &str, label: &str, tool: &str, cwd: &Path) {
+    pub(crate) fn subagent_catalog(&mut self, child: &str, name: &str, label: &str, tool: &str, cwd: &Path) {
         self.record("subagent/catalog", json!({"version": 3, "childId": child, "name": name, "label": label, "mode": "continuable", "tool": tool, "cwd": cwd}));
     }
 }
 
 #[derive(Default, Debug)]
-pub struct Replay {
+pub(crate) struct Replay {
     pub history: Vec<Held>,
     pub next_seq: u64,
     pub last_prompt: u64,
@@ -256,7 +256,7 @@ impl Part {
 /// The message of an assistant record. Its reasoning keeps the form that the server used: a model
 /// that sees earlier turns without their reasoning stops to reason. A record without a form has
 /// the default form.
-pub fn assistant_message(content: &Value, reasoning_field: &str) -> Message {
+pub(crate) fn assistant_message(content: &Value, reasoning_field: &str) -> Message {
     // A Lenient value takes any JSON, so this never fails.
     let parts: Lenient<Vec<Lenient<Part>>> = Lenient::deserialize(content).unwrap_or_default();
     let mut answer = Answer::default();
@@ -273,7 +273,7 @@ pub fn assistant_message(content: &Value, reasoning_field: &str) -> Message {
 }
 
 impl Replay {
-    pub fn of(text: &str) -> Replay {
+    pub(crate) fn of(text: &str) -> Replay {
         let mut replay = Replay::default();
         for line in text.lines() {
             let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
