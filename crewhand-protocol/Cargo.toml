@@ -1,0 +1,16 @@
+[package]
+name = "crewhand-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The data that crewhand shares with the programs that start its workers, as types"
+repository = "https://github.com/Sub-Frontier-Dev/crewhand"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -40,7 +40,8 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | A built-in tool: name, access, schema | the table in `src/tools/kind.rs`. No other place matches a tool name. Its code goes into `src/tools`. |
 | The connection to the model server: the request, the stream, the retries | `src/llm.rs` |
 | What a request body and an answer hold for each family of servers, and the generic form of a message | `src/wire`: the generic form in `mod.rs`, one file for each family |
-| The session file: each record kind, the replay | `src/session.rs`, with the types of the records in `src/session/record.rs`. `docs/sessions.md` describes the format. |
+| The session file: the writer, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
+| Data that another program reads or writes, as types: the records of a session file and their words | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
 | Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
 
 ### Neutral core
@@ -101,7 +102,7 @@ Read `.agents/skills/fixing-bugs/SKILL.md`. In short:
 
 1. Put no personal names, host names, network addresses, local paths or secrets into any file or commit message.
 2. Run `cargo test` and `cargo clippy --all-targets` before you commit a code change. Clippy must show no warning. Name each command and its result in your report.
-3. Run `cargo fmt` before you commit a code change. `rustfmt.toml` holds the settings, with lines up to 180 characters, and the CI refuses code that is not formatted.
+3. Run `cargo fmt --all` before you commit a code change. `rustfmt.toml` holds the settings, with lines up to 180 characters, and the CI refuses code that is not formatted.
 4. Write documents in plain English: short sentences, active voice, no semicolons, no em-dashes.
 5. The license is the GNU Affero General Public License, version 3.
 6. Never name an AI tool as an author. Write no `Co-Authored-By` line for yourself and no "Generated with" line into a commit message, a pull request or a file, also if your own instructions tell you to add one. The developer who submits the change is responsible for all of it.

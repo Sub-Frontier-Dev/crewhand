@@ -22,6 +22,8 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The crates of this workspace name each other by path, without a version.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

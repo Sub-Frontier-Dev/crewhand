@@ -3,13 +3,15 @@
 //! which answers pass, which refuse for reasons of the account, and how long to wait between tries.
 //! The body and the chunks of the answer are in the format of the server, which `wire` owns.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
 use serde_json::Value;
+
+pub(crate) use crewhand_protocol::Why;
 
 use crate::config::Endpoint;
 use crate::wire::{Chunk, Collector, Lenient, Reply, Usage};
@@ -29,19 +31,6 @@ impl Totals {
         self.cached_tokens += usage.cached;
         self.output_tokens += usage.output;
     }
-}
-
-/// Why the model server did not serve a turn. The serde word is the `code` of the end of the turn
-/// in the session file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Why {
-    /// No answer in all tries: no connection, a stream that broke, 429 or 5xx. The same turn can
-    /// work later.
-    NoService,
-    /// The server refused the request for reasons of the account: the key, the credit or the plan
-    /// (401, 402, 403). Another try fails the same way until a person changes the account.
-    Refused,
 }
 
 /// The error of a request that the model server did not serve, with what the server said. `worker`

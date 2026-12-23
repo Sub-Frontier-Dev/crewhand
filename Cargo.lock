@@ -163,6 +163,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "crewhand-protocol",
  "futures-util",
  "globset",
  "libc",
@@ -175,6 +176,14 @@ dependencies = [
  "uuid",
  "walkdir",
  "zstd",
+]
+
+[[package]]
+name = "crewhand-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
