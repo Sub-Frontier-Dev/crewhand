@@ -196,23 +196,8 @@ impl Agent {
                 self.hooks.call_tool(&call).await.unwrap_or_else(|| Err(anyhow!("there is no tool \"{name}\"")))
             }
             Tool::Builtin(Builtin::WaitAgent) => Ok(self.wait_agent(args).await),
-            Tool::Builtin(Builtin::ListAgents) => {
-                let mut lines = vec!["lead [running] - root agent".to_string()];
-                for h in &self.helpers {
-                    let state = if h.running.load(Ordering::SeqCst) { "running" } else { "inactive" };
-                    lines.push(format!("{} [{state}] - {}", h.name, h.label));
-                }
-                Ok(lines.join("\n"))
-            }
-            Tool::Builtin(Builtin::SendMessage) => {
-                let to = args["agent"].as_str().unwrap_or("");
-                let message = args["message"].as_str().unwrap_or("").to_string();
-                let helper = self.helpers.iter().find(|h| h.name == to).ok_or_else(|| anyhow!("no agent {to}. list_agents shows them."))?;
-                helper.tx.send(message).map_err(|_unsent| anyhow!("the agent {to} has ended"))?;
-                // Only after a good send: the lead waits for each helper that runs.
-                helper.running.store(true, Ordering::SeqCst);
-                Ok(format!("message delivered to agent {to}"))
-            }
+            Tool::Builtin(Builtin::ListAgents) => Ok(self.list_agents()),
+            Tool::Builtin(Builtin::SendMessage) => self.send_message(args),
             Tool::StartHelper(name) => self.start_helper(name, args),
             // `run_reading` runs these, several at once.
             Tool::Builtin(
@@ -228,6 +213,25 @@ impl Agent {
             )
             | Tool::Mcp { .. } => Err(anyhow!("there is no tool \"{}\"", tool.name())),
         }
+    }
+
+    fn list_agents(&self) -> String {
+        let mut lines = vec!["lead [running] - root agent".to_string()];
+        for h in &self.helpers {
+            let state = if h.running.load(Ordering::SeqCst) { "running" } else { "inactive" };
+            lines.push(format!("{} [{state}] - {}", h.name, h.label));
+        }
+        lines.join("\n")
+    }
+
+    fn send_message(&self, args: &Value) -> anyhow::Result<String> {
+        let to = args["agent"].as_str().unwrap_or("");
+        let message = args["message"].as_str().unwrap_or("").to_string();
+        let helper = self.helpers.iter().find(|h| h.name == to).ok_or_else(|| anyhow!("no agent {to}. list_agents shows them."))?;
+        helper.tx.send(message).map_err(|_unsent| anyhow!("the agent {to} has ended"))?;
+        // Only after a good send: the lead waits for each helper that runs.
+        helper.running.store(true, Ordering::SeqCst);
+        Ok(format!("message delivered to agent {to}"))
     }
 
     async fn wait_agent(&mut self, args: &Value) -> String {
