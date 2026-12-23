@@ -1,0 +1,82 @@
+name: Release
+
+# A tag v1.2.3 builds the program and the container image of version 1.2.3 and publishes both.
+# A run by hand builds the same and publishes nothing, to try the workflow before a tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    # A fixed image, because its C library is the oldest that the released program runs with.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install --profile minimal --no-self-update
+
+      # The tag and Cargo.toml must name the same version, or the program would report another version than its release.
+      - name: Read the version
+        id: version
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "crewhand") | .version')
+          echo "Cargo.toml has version $version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml has version $version. The tag must be v$version."
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Pack the program
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name="crewhand-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/crewhand" LICENSE README.md "dist/$name/"
+          [ "$("dist/$name/crewhand" --version)" = "crewhand $VERSION" ]
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+          cp "target/$TARGET/release/crewhand" dist/crewhand
+
+      - name: Build the container image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --file Containerfile --tag "$image:$VERSION" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$GITHUB_SHA" dist
+          [ "$(docker run --rm "$image:$VERSION" --version)" = "crewhand $VERSION" ]
+          echo "image=$image:$VERSION" >>"$GITHUB_ENV"
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes dist/*.tar.gz dist/*.tar.gz.sha256
+
+      - name: Push the container image
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"

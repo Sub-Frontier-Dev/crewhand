@@ -36,6 +36,13 @@ cargo install --path . --locked
 
 This puts the program `crewhand` in `~/.cargo/bin`. Run `crewhand --version` to check it.
 
+Each release also has a built program for Linux on x86-64 and a container image:
+
+- The page [Releases](https://github.com/Sub-Frontier-Dev/crewhand/releases) has the file `crewhand-VERSION-x86_64-unknown-linux-gnu.tar.gz` and its SHA-256 sum. The program needs glibc 2.39 or newer, as in Ubuntu 24.04, Debian 13 and Fedora 40.
+- The image `ghcr.io/sub-frontier-dev/crewhand:VERSION` holds the program with bubblewrap and git. A container must allow user namespaces, or bubblewrap cannot start there.
+
+To build a fixed version from source, check out its tag first, such as `git checkout v0.1.0`.
+
 ## A first run
 
 Start your model server first. Then write a config. Change the address and the model name to match your server:
