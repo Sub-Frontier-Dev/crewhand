@@ -255,7 +255,7 @@ async fn read_stream(response: reqwest::Response, mut collector: Collector, idle
 
 impl Unserved {
     fn error(why: Why, endpoint: &Endpoint, answered: Option<Answered>, message: String, said: String) -> anyhow::Error {
-        let (http_status, retry_after_secs) = (answered.as_ref().map(|a| a.status), answered.as_ref().and_then(|a| a.wait).map(|w| w.as_secs_f64().ceil() as u64));
+        let (http_status, retry_after_secs) = (answered.as_ref().map(|a| a.status), answered.as_ref().and_then(|a| a.wait).map(|w| w.as_secs() + u64::from(w.subsec_nanos() > 0)));
         let message = answered.map_or(message, |a| a.message);
         anyhow::Error::new(Unserved { why, endpoint: endpoint.name.clone(), http_status, message, retry_after_secs, said })
     }
@@ -384,7 +384,7 @@ mod tests {
         for status in ["400 Bad", "404 Missing", "413 Large", "422 Unprocessable"] {
             let (endpoint, count) = server(vec![http(status, "text/plain", "bad request"), ok.clone()]).await;
             let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
-            assert!(error.to_string().contains(&status[..3]) && error.to_string().contains("bad request"), "{error}");
+            assert!(error.to_string().contains(status.get(..3).unwrap()) && error.to_string().contains("bad request"), "{error}");
             assert!(unserved(&error).is_none(), "{status}: a refused request is no lost service and no refusal of the account");
             assert_eq!(requests(&count), 1, "{status}");
         }
@@ -422,7 +422,7 @@ mod tests {
             let (endpoint, count) = server(vec![http(status, "application/json", body), ok.clone()]).await;
             let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
             let found = unserved(&error).unwrap_or_else(|| panic!("{status}: {error}"));
-            let code: u16 = status[..3].parse().unwrap();
+            let code: u16 = status.get(..3).unwrap().parse().unwrap();
             assert_eq!((found.why, found.endpoint.as_str(), found.http_status, found.message.as_str(), found.retry_after_secs), (Why::Refused, "paid", Some(code), message, None));
             assert!(error.to_string().contains(status) && error.to_string().contains("the endpoint paid refuses it for reasons of the account"), "{error}");
             assert_eq!(requests(&count), 1, "{status}: no second try");

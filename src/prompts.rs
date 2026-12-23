@@ -95,11 +95,14 @@ fn row(text: Text) -> &'static (Text, &'static str, &'static str) {
 fn placeholders(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        let after = &rest[open + 1..];
+    while let Some((_, after)) = rest.split_once('{') {
         let len = after.find(|c: char| !(c.is_ascii_lowercase() || c == '_')).unwrap_or(after.len());
-        if len > 0 && after[len..].starts_with('}') && !found.contains(&&after[..len]) {
-            found.push(&after[..len]);
+        if let Some((name, behind)) = after.split_at_checked(len)
+            && !name.is_empty()
+            && behind.starts_with('}')
+            && !found.contains(&name)
+        {
+            found.push(name);
         }
         rest = after;
     }
@@ -111,14 +114,13 @@ fn placeholders(text: &str) -> Vec<&str> {
 pub fn fill(text: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let filled = after.find('}').and_then(|close| values.iter().find(|(k, _)| *k == &after[..close]).map(|(_, v)| (close, v)));
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let filled = after.split_once('}').and_then(|(key, behind)| values.iter().find(|(k, _)| *k == key).map(|(_, v)| (behind, v)));
         match filled {
-            Some((close, value)) => {
+            Some((behind, value)) => {
                 out.push_str(value);
-                rest = &after[close + 1..];
+                rest = behind;
             }
             None => {
                 out.push('{');

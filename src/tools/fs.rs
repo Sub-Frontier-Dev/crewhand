@@ -20,14 +20,7 @@ const WALK_FILES: usize = 200_000;
 const GREP_LINE_BYTES: usize = 2000;
 
 fn head_bytes(text: &str, most: usize) -> &str {
-    if text.len() <= most {
-        return text;
-    }
-    let mut end = most;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    text.get(..text.floor_char_boundary(most)).unwrap_or(text)
 }
 
 /// The first FILE_BYTES of a regular file that the view shows, and whether the file is longer. A
@@ -104,7 +97,7 @@ pub fn read(cwd: &Path, view: &View, args: &Value, budget: usize, call_budget: u
             out.push_str(&kept);
             out.push_str(&format!("\n[cut: the answer reached {most} characters near line {cut_line} of this file. Read the rest with offset and limit"));
             if n + 1 < paths.len() {
-                out.push_str(&format!(", and these files in another call: {}", paths[n + 1..].join(", ")));
+                out.push_str(&format!(", and these files in another call: {}", paths.get(n + 1..).unwrap_or_default().join(", ")));
             }
             out.push(']');
             break;
@@ -142,8 +135,8 @@ fn read_one(cwd: &Path, view: &View, given: &str, args: &Value, budget: Option<u
         bail!("{} is a binary file", path.display());
     }
     let text = String::from_utf8_lossy(&bytes);
-    let offset = args["offset"].as_f64().map_or(1, |o| o.max(1.0) as usize);
-    let limit = args["limit"].as_f64().map(|l| l.max(1.0) as usize);
+    let offset = args["offset"].as_f64().map_or(1, |o| usize::try_from(crate::whole(o).max(1)).unwrap_or(usize::MAX));
+    let limit = args["limit"].as_f64().map(|l| usize::try_from(crate::whole(l).max(1)).unwrap_or(usize::MAX));
     // A limit of the call is a choice of the agent, so only a read without one has the budget.
     let budget = budget.filter(|_| limit.is_none());
     let lines: Vec<&str> = text.lines().collect();
@@ -521,7 +514,7 @@ fn image_type(bytes: &[u8]) -> Option<&'static str> {
         Some("image/jpeg")
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         Some("image/gif")
-    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    } else if bytes.len() > 12 && bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         Some("image/webp")
     } else {
         None
@@ -570,11 +563,7 @@ mod tests {
         let all = read(&dir, &View::default(), &json!({"paths": ["a.txt", "b.txt", "c.txt"]}), 0, 0).unwrap();
         assert!(all.contains("c.txt</path>") && !all.contains("[cut:"), "without a budget the call gives all files");
         let cut = read(&dir, &View::default(), &json!({"paths": ["a.txt", "b.txt", "c.txt"]}), 0, 2000).unwrap();
-        assert!(
-            cut.chars().count() < 2200 && cut.contains("[cut: the answer reached 2000 characters") && cut.ends_with("and these files in another call: c.txt]"),
-            "{}",
-            &cut[cut.len() - 200..]
-        );
+        assert!(cut.chars().count() < 2200 && cut.contains("[cut: the answer reached 2000 characters") && cut.ends_with("and these files in another call: c.txt]"), "{cut}");
         let one = read(&dir, &View::default(), &json!({"file_path": "a.txt"}), 0, 500).unwrap();
         assert!(!one.contains("[cut:"), "the budget of a call is for several files");
         std::fs::remove_dir_all(&dir).unwrap();

@@ -40,7 +40,7 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Value> {
         if let Some((head, rest)) = text.split_once("\r\n\r\n") {
             let length: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
             if rest.len() >= length {
-                return serde_json::from_str(&rest[..length]).ok();
+                return rest.get(..length).and_then(|body| serde_json::from_str(body).ok());
             }
         }
     }

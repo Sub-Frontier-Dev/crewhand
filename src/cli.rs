@@ -77,8 +77,8 @@ struct RunArgs {
 fn parse_run(args: &[String]) -> Result<RunArgs> {
     let mut out = RunArgs::default();
     let mut at = 0;
-    while at < args.len() {
-        let flag = args[at].as_str();
+    while let Some(flag) = args.get(at) {
+        let flag = flag.as_str();
         let mut value = || -> Result<String> {
             at += 1;
             args.get(at).cloned().with_context(|| format!("{flag} needs a value"))
@@ -220,7 +220,7 @@ pub fn main(raw: &[String]) -> i32 {
             return USAGE;
         }
     }
-    let prepared = parse_run(&raw[1..]).and_then(|args| {
+    let prepared = parse_run(raw.get(1..).unwrap_or_default()).and_then(|args| {
         let config = config(&args)?;
         Ok((args, config))
     });

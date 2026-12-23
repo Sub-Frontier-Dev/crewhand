@@ -109,7 +109,7 @@ async fn run(argv: &[String], cwd: &Path, input: String, limit: Duration, most: 
         Ok(out) if out.success() => Ok(out.stdout),
         Ok(out) => {
             let lines: Vec<&str> = out.stderr.trim().lines().collect();
-            let tail = lines[lines.len().saturating_sub(3)..].join(" ");
+            let tail = lines.iter().skip(lines.len().saturating_sub(3)).copied().collect::<Vec<_>>().join(" ");
             Err(format!("{program} failed with status {}: {tail}", out.code.map_or("none".into(), |c| c.to_string())))
         }
     }

@@ -30,8 +30,8 @@ pub fn prune(text: &str) -> Option<String> {
     if chars.len() <= PRUNE_ABOVE {
         return None;
     }
-    let head: String = chars[..PRUNE_HEAD].iter().collect();
-    let tail: String = chars[chars.len() - PRUNE_TAIL..].iter().collect();
+    let head: String = chars.iter().take(PRUNE_HEAD).collect();
+    let tail: String = chars.iter().skip(chars.len().saturating_sub(PRUNE_TAIL)).collect();
     Some(format!("{head}{PRUNE_MARKER}{tail}"))
 }
 
@@ -46,8 +46,8 @@ pub struct Spec {
 pub fn spec(window: u64, reserved: u64, headroom: u64) -> Spec {
     let budget = window.saturating_sub(reserved);
     let pressure = budget.saturating_sub(headroom).max(1);
-    let threshold = ((window as f64 * THRESHOLD_RATIO) as u64).min(pressure);
-    let retain = ((budget as f64 * RETAIN_RATIO) as u64).min(threshold.saturating_sub(1));
+    let threshold = crate::whole(window as f64 * THRESHOLD_RATIO).min(pressure);
+    let retain = crate::whole(budget as f64 * RETAIN_RATIO).min(threshold.saturating_sub(1));
     Spec { threshold, retain }
 }
 
@@ -62,15 +62,16 @@ pub fn estimate(messages: &[Held]) -> u64 {
 pub fn first_kept(history: &[Held], retain: u64) -> usize {
     let mut at = history.len();
     let mut sum = 0;
-    while at > 0 {
-        let size = estimate(&history[at - 1..at]).saturating_sub(prunable(&history[at - 1..at]));
+    for held in history.iter().rev() {
+        let one = std::slice::from_ref(held);
+        let size = estimate(one).saturating_sub(prunable(one));
         if sum + size > retain {
             break;
         }
         sum += size;
         at -= 1;
     }
-    while at < history.len() && tool_text(&history[at].message).is_some() {
+    while history.get(at).is_some_and(|held| tool_text(&held.message).is_some()) {
         at += 1;
     }
     at
@@ -171,7 +172,7 @@ pub fn end_spec(threshold: u64) -> Spec {
 
 /// The estimated tokens of the next request, if they pass the threshold, or with `force`.
 pub fn due(history: &[Held], sent_len: usize, last_prompt: u64, spec: &Spec, force: bool) -> Option<u64> {
-    let measure = last_prompt + estimate(&history[sent_len.min(history.len())..]);
+    let measure = last_prompt + estimate(history.get(sent_len..).unwrap_or_default());
     (force || (last_prompt != 0 && measure >= spec.threshold)).then_some(measure)
 }
 
@@ -224,7 +225,7 @@ pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, 
     let id = uuid::Uuid::new_v4().to_string();
     h.session.compaction_start(&id, h.turn);
     let mut messages = vec![Message::System(system)];
-    messages.extend(h.messages[..cut].iter().map(|held| held.message.clone()));
+    messages.extend(h.messages.iter().take(cut).map(|held| held.message.clone()));
     let request = m.prompts.get(Text::CompactionRequest);
     let request = match instructions {
         Some(more) => format!("{request}\n\n{more}"),
@@ -239,7 +240,7 @@ pub async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: usize, 
         return Ok(Outcome::Pruned);
     }
     let checkpoint = checkpoint(m.prompts, &summary);
-    let kept: Vec<u64> = h.messages[cut..].iter().map(|held| held.seq).collect();
+    let kept: Vec<u64> = h.messages.iter().skip(cut).map(|held| held.seq).collect();
     let seq = h.session.compaction_summary(&id, &summary, &reply.usage, &kept, &checkpoint);
     h.session.compaction_end(&id, h.turn, false);
     let tail = h.messages.split_off(cut);
@@ -297,7 +298,7 @@ mod tests {
         assert_eq!(prune(&"x".repeat(8192)), None);
         let long: String = (0..10_000).map(|n| char::from(b'a' + (n % 26) as u8)).collect();
         let cut = prune(&long).unwrap();
-        assert!(cut.starts_with(&long[..4096]) && cut.ends_with(&long[long.len() - 1024..]));
+        assert!(cut.starts_with(long.get(..4096).unwrap()) && cut.ends_with(long.get(long.len() - 1024..).unwrap()));
         assert!(cut.contains(PRUNE_MARKER) && cut.chars().count() == 4096 + PRUNE_MARKER.len() + 1024);
     }
 

@@ -7,7 +7,7 @@ use crate::config::{ContinueAfterLimit, Notes};
 use crate::prompts::{Prompts, Text};
 
 pub fn time_note(prompts: &Prompts, seconds: f64) -> String {
-    let minutes = (seconds / 60.0).round().max(1.0) as u64;
+    let minutes = crate::whole((seconds / 60.0).round()).max(1);
     prompts.fill(Text::NoteTime, &[("minutes", &minutes.to_string())])
 }
 
@@ -18,7 +18,7 @@ pub fn marks_passed(share: f64) -> usize {
 }
 
 pub fn context_note(prompts: &Prompts, used: u64, window: u64) -> String {
-    let percent = ((used as f64 / window as f64) * 100.0).round() as u64;
+    let percent = crate::whole(((used as f64 / window as f64) * 100.0).round());
     prompts.fill(Text::NoteContext, &[("percent", &percent.to_string()), ("used", &used.to_string()), ("window", &window.to_string())])
 }
 
