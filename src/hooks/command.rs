@@ -324,15 +324,7 @@ mod tests {
     fn program(dir: &Path, name: &str, answer: &str, status: i32) -> Vec<String> {
         let script = dir.join(name);
         let seen = dir.join(format!("{name}.in"));
-        std::fs::write(&script, format!("#!/bin/sh\ncat > '{}'\nprintf '%s' '{answer}'\nexit {status}\n", seen.display())).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        // A test thread that forks while the script is open for its write keeps it busy for a moment.
-        for _ in 0..50 {
-            match std::process::Command::new(&script).stdin(std::process::Stdio::null()).output() {
-                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(Duration::from_millis(20)),
-                _ => break,
-            }
-        }
+        crate::testing::script(&script, &format!("#!/bin/sh\ncat > '{}'\nprintf '%s' '{answer}'\nexit {status}\n", seen.display()));
         vec![script.display().to_string()]
     }
 

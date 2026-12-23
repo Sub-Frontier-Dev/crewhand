@@ -15,6 +15,8 @@ mod process;
 pub mod prompts;
 mod repeat;
 mod session;
+#[cfg(test)]
+mod testing;
 pub mod tools;
 mod wire;
 pub mod worker;
