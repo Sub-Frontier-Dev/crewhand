@@ -139,18 +139,6 @@ fn check_headers(place: &str, headers: &BTreeMap<String, String>) -> Result<()> 
     Ok(())
 }
 
-/// Merges `from` into `into`: maps key by key, every other value replaces.
-pub fn merge(into: &mut Value, from: Value) {
-    match (into, from) {
-        (Value::Object(a), Value::Object(b)) => {
-            for (key, value) in b {
-                merge(a.entry(key).or_insert(Value::Null), value);
-            }
-        }
-        (slot, value) => *slot = value,
-    }
-}
-
 pub fn load(files: &[PathBuf]) -> Result<Config> {
     let config = read(files)?;
     check(&config)?;
