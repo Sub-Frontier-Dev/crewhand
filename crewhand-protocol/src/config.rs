@@ -598,6 +598,19 @@ fn yes() -> bool {
     true
 }
 
+/// Joins two files of a config, as crewhand reads several files: `from` goes into `into`, a table
+/// key by key, and every other value replaces. A list replaces a list. It does not grow.
+pub fn merge(into: &mut Value, from: Value) {
+    match (into, from) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (key, value) in b {
+                merge(a.entry(key).or_insert(Value::Null), value);
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
 impl Config {
     pub fn secret_names(&self) -> Vec<String> {
         let endpoints = std::iter::once(&self.endpoint).chain(&self.endpoints).filter_map(|e| e.api_key_env.clone());
@@ -615,5 +628,21 @@ impl Config {
 
     pub fn role(&self, tool: &str) -> Option<&Role> {
         self.helpers.roles.iter().find(|r| r.tool == tool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_parts_of_a_config_join_table_by_table_and_a_list_replaces_a_list() {
+        let mut whole = serde_json::json!({"limits": {"malformed_in_row": 2}, "models": [{"id": "a"}], "permission": "read-only"});
+        merge(&mut whole, serde_json::json!({"limits": {"turn_timeout_secs": 60}, "models": [{"id": "b"}], "sessions": {"labels": {"role": "coder"}}}));
+        merge(&mut whole, serde_json::json!({"permission": "workspace-write"}));
+        let config: Config = serde_json::from_value(whole).unwrap();
+        assert_eq!((config.limits.malformed_in_row, config.limits.turn_timeout_secs), (2, Some(60)), "a table keeps the settings of both parts");
+        assert_eq!(config.models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["b"], "a list of a later part replaces the list");
+        assert_eq!((config.permission, config.sessions.labels.get("role").map(String::as_str)), (Permission::WorkspaceWrite, Some("coder")));
     }
 }
