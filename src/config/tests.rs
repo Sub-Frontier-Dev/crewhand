@@ -350,13 +350,13 @@ fn the_reasoning_can_go_back_in_a_list_of_fields_each_named_once_and_never_besid
     let model = |field: &str| parse(&format!("{base}models: [{{id: m, reasoning_field: {field}}}]\n"));
     let both = model("[reasoning_content, reasoning]").unwrap();
     assert_eq!(both.model("m").reasoning_field, Some(ReasoningFields::Several(vec![ReasoningForm::ReasoningContent, ReasoningForm::Reasoning])));
-    assert_eq!(model("[thinking]").unwrap().model("m").reasoning_field.map(|f| f.forms().to_vec()), Some(vec![ReasoningForm::Thinking]));
+    assert_eq!(model("[thinking]").unwrap().model("m").reasoning_field.map(|f| f.as_slice().to_vec()), Some(vec![ReasoningForm::Thinking]));
     for (wrong, says) in [
         ("[]", "an empty list"),
         ("[reasoning, reasoning_content, reasoning]", "names reasoning twice"),
         ("[thinking, reasoning_content]", "lists thinking with a field"),
         ("[reasoning_content, thoughts]", "unknown variant `thoughts`"),
-        ("{reasoning: true}", "a form of the reasoning, or a list of forms"),
+        ("{reasoning: true}", "one value or a list of values"),
     ] {
         let error = format!("{:#}", model(wrong).unwrap_err());
         assert!(error.contains(says), "{wrong}: {error}");
