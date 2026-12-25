@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::{Choice, Endpoint, ThinkingBudget};
-use crate::wire::{Call, Reasoning, Reply, Served};
+use crate::wire::{Call, Reasoning, Reply, Served, Wire};
 
 fn read(chunks: &[Value]) -> Reply {
     let mut collector = Collector::default();
@@ -290,4 +290,25 @@ fn an_answer_keeps_the_model_and_the_provider_that_the_server_names() {
     let odd = [json!({"model": "", "provider": {"name": "x"}, "choices": []}), json!({"model": "late-name", "choices": []}), json!({"model": "other", "choices": []})];
     assert_eq!(read(&odd).served, served(Some("late-name"), None), "an empty name or one of another shape names nothing, and the first name stays");
     assert_eq!(read(&[json!({"choices": []})]).served, Served::default());
+}
+
+#[test]
+fn the_size_of_a_body_without_its_reasoning_is_that_of_the_body_that_sends_none() {
+    use crate::wire::testing::{body, conversation, endpoint};
+    let messages = conversation();
+    let choice = Choice { model: "m".into(), effort: None };
+    for wire in [Wire::OpenAi, Wire::Mistral, Wire::DeepSeek] {
+        let server = endpoint(wire);
+        let request = Request { endpoint: &server, model: &Model::default(), choice: &choice, messages: &messages, tools: &[], max_tokens: None };
+        let sent = request.sent(&request.body());
+        let without = Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() };
+        let plain = body(&server, &without, None, &messages).to_string();
+        assert!(!plain.contains("I read it."), "{wire:?}: {plain}");
+        assert_eq!((sent.plain_bytes, sent.reasoning), (plain.len() as u64, true), "{wire:?}");
+        let dropped = Request { model: &without, ..request };
+        assert_eq!((dropped.sent(&dropped.body()).plain_bytes, dropped.sent(&dropped.body()).reasoning), (plain.len() as u64, false), "{wire:?}: a body without reasoning");
+    }
+    let plain = [Message::System("Be brief.".into()), Message::user("Hi.")];
+    let request = Request { endpoint: &endpoint(Wire::OpenAi), model: &Model::default(), choice: &choice, messages: &plain, tools: &[], max_tokens: None };
+    assert!(!request.sent(&request.body()).reasoning, "a conversation without reasoning sends none");
 }

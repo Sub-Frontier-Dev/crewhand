@@ -17,6 +17,7 @@ mod llm;
 mod process;
 pub mod prompts;
 mod repeat;
+mod replay;
 mod session;
 #[cfg(test)]
 mod testing;
@@ -35,6 +36,13 @@ pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a cast of a float to a whole number cuts the fraction and stays inside the range of the type")]
 pub(crate) fn whole(number: f64) -> u64 {
     number as u64
+}
+
+/// The nearest whole number of a number that can be below 0: 0 for one that is no number, and the
+/// end of the range of the type for one outside it.
+#[expect(clippy::cast_possible_truncation, reason = "a cast of a float to a whole number stays inside the range of the type")]
+pub(crate) fn whole_signed(number: f64) -> i64 {
+    number.round() as i64
 }
 
 #[cfg(test)]

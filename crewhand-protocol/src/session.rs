@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::ReplayVerdict;
 use crate::{Lenient, ReasoningForm, Why};
 
 /// The version of the format that `Head::version` names.
@@ -285,6 +286,37 @@ pub struct Assistant {
     /// config gives them. A header that the answer did not have is not there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub served_headers: BTreeMap<String, String>,
+    /// What the request of this answer showed about the reasoning of the answer before it. There
+    /// only when the request allowed a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::lenient")]
+    pub reasoning_replay: Option<ReplayCheck>,
+}
+
+/// One verdict on the reasoning of an answer that went back to the server, and the verdict of the
+/// session after it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayCheck {
+    /// The step of the answer whose reasoning went back.
+    pub step: u64,
+    /// `counted` or `not-counted`.
+    pub verdict: ReplayVerdict,
+    /// The reasoning tokens of that answer.
+    pub reasoning_tokens: u64,
+    /// The growth of the prompt that the measure gives to that reasoning. Near `reasoningTokens`
+    /// when the server counted it, near 0 when it did not. It can be below 0.
+    pub counted_tokens: i64,
+    /// The bytes of a request body per prompt token, from the first request of the agent that held
+    /// no reasoning. The measure turns the bytes that crewhand sent into tokens with it.
+    pub bytes_per_token: f64,
+    /// The verdict of the session after this step. It turns when the last steps with a verdict agree.
+    pub session: ReplayVerdict,
+    /// The steps of the session with each verdict so far.
+    pub counted_steps: u64,
+    pub not_counted_steps: u64,
+    /// The verdict of the session turned with this step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turned: bool,
 }
 
 /// The message of an answer: its parts in the order reasoning, text, tool calls.
@@ -483,6 +515,24 @@ mod tests {
         }
         assert!(matches!(end(r#"{"kind":"paused","until":3}"#), Record::TurnEnd { reason: Reason::Other, .. }));
         assert!(matches!(end(r#"{"kind":"completed"}"#), Record::TurnEnd { reason: Reason::Completed, .. }));
+    }
+
+    #[test]
+    fn an_answer_keeps_its_record_when_its_verdict_on_the_replay_has_a_form_that_this_version_does_not_know() {
+        let answer = |replay: &str| {
+            let line = format!(
+                r#"{{"seq":9,"type":"assistant/message","data":{{"turn":1,"step":4,"message":{{"role":"assistant","content":[]}},"usage":{{"outputTokens":5}}{replay}}}}}"#
+            );
+            let Record::AssistantMessage(assistant) = serde_json::from_str::<Line>(&line).unwrap().record else { panic!("{line}") };
+            assistant
+        };
+        let known = r#","reasoningReplay":{"step":3,"verdict":"counted","reasoningTokens":900,"countedTokens":880,"bytesPerToken":3.9,"session":"cannot-tell","countedSteps":1,"notCountedSteps":0}"#;
+        let check = answer(known).reasoning_replay.unwrap();
+        assert_eq!((check.step, check.verdict, check.session, check.turned), (3, ReplayVerdict::Counted, ReplayVerdict::CannotTell, false));
+        for odd in [r#","reasoningReplay":{"step":3,"verdict":"half"}"#, r#","reasoningReplay":7"#, ""] {
+            let assistant = answer(odd);
+            assert_eq!((assistant.step, assistant.usage.output_tokens, assistant.reasoning_replay), (4, 5, None), "{odd}");
+        }
     }
 
     #[test]

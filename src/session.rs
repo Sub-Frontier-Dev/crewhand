@@ -158,7 +158,8 @@ impl Session {
 
     /// An answer of the model, with the arguments of each call as they go back to the server, and
     /// the facts of its `reply`. A replay reads the same answer back.
-    pub(crate) fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply) -> u64 {
+    /// `replay` is the verdict that the request of this answer gave on the reasoning of the answer before.
+    pub(crate) fn assistant(&mut self, turn: u64, step: u64, answer: &Answer, reply: &Reply, replay: Option<&record::ReplayCheck>) -> u64 {
         let message = record::Answered { role: Role::Assistant, content: parts_of(answer).into_iter().map(|part| Lenient(Some(part))).collect() };
         self.record(Record::AssistantMessage(Box::new(Assistant {
             turn,
@@ -170,6 +171,7 @@ impl Session {
             served_model: reply.served.model.clone(),
             served_provider: reply.served.provider.clone(),
             served_headers: reply.served.headers.clone(),
+            reasoning_replay: replay.cloned(),
         })))
     }
 
@@ -247,6 +249,9 @@ pub(crate) struct Replay {
     pub last_prompt: u64,
     pub helpers: Vec<Helper>,
     pub cwd: Option<String>,
+    /// The last verdict on the replay of reasoning, and how often the session turned to `not-counted`.
+    pub reasoning_replay: Option<record::ReplayCheck>,
+    pub turns_to_not_counted: u64,
 }
 
 /// The parts of an answer in the order of a record: the reasoning, the text, the calls.
@@ -298,6 +303,10 @@ impl Replay {
             Record::UserMessage(user) => self.history.push(held(Message::user(user.content.text()))),
             Record::AssistantMessage(assistant) => {
                 self.last_prompt = assistant.usage.input_tokens + assistant.usage.cache_read_tokens;
+                if let Some(check) = assistant.reasoning_replay {
+                    self.turns_to_not_counted += u64::from(check.turned && check.session == record::ReplayVerdict::NotCounted);
+                    self.reasoning_replay = Some(check);
+                }
                 self.history.push(held(assistant_message(assistant.message.content, assistant.reasoning_field)));
             }
             Record::ToolResult(result) => match result.replaces {
@@ -412,7 +421,7 @@ mod tests {
                 reasoning_form: answer.reasoning.as_ref().and_then(|r| r.form),
                 ..Reply::default()
             };
-            s.assistant(1, 1, answer, &reply);
+            s.assistant(1, 1, answer, &reply, None);
         }
         let (_, replay) = Session::open(&root, &s.id).unwrap();
         let read: Vec<Message> = replay.history.into_iter().map(|h| h.message).filter(|m| matches!(m, Message::Assistant(_))).collect();
@@ -428,7 +437,7 @@ mod tests {
         let answer = Answer { text: "ok".into(), ..Answer::default() };
         for reasoning in [Some(30), Some(0), None] {
             let usage = Usage { input: 5, output: 40, cached: 2, reasoning };
-            s.assistant(1, 1, &answer, &Reply { usage, ..Default::default() });
+            s.assistant(1, 1, &answer, &Reply { usage, ..Default::default() }, None);
         }
         let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
         let usages: Vec<Value> =
@@ -451,7 +460,7 @@ mod tests {
         };
         let gateway = [("X-Request-Id", "req-7"), ("x-upstream", "b2")];
         for named in [served(Some("deepseek/deepseek-chat"), Some("DeepInfra"), &gateway), served(Some("gpt-4o-mini-2024-07-18"), None, &[]), served(None, None, &[])] {
-            s.assistant(1, 1, &answer, &Reply { served: named, ..Default::default() });
+            s.assistant(1, 1, &answer, &Reply { served: named, ..Default::default() }, None);
         }
         let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
         let records: Vec<Value> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["type"] == "assistant/message").map(|r| r["data"].clone()).collect();
@@ -459,6 +468,41 @@ mod tests {
         assert_eq!(names(&records[0]), (Some(json!("deepseek/deepseek-chat")), Some(json!("DeepInfra")), Some(json!({"X-Request-Id": "req-7", "x-upstream": "b2"}))));
         assert_eq!(names(&records[1]), (Some(json!("gpt-4o-mini-2024-07-18")), None, None), "a server that names no provider");
         assert_eq!(names(&records[2]), (None, None, None), "no name, no field");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_verdict_on_the_replay_of_reasoning_is_in_the_record_of_the_answer_and_a_continued_session_reads_the_last() {
+        use record::{ReplayCheck, ReplayVerdict};
+        let root = std::env::temp_dir().join(format!("crewhand-replay-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+        let answer = Answer { text: "ok".into(), ..Answer::default() };
+        let check = |step, session, turned| ReplayCheck {
+            step,
+            verdict: ReplayVerdict::NotCounted,
+            reasoning_tokens: 4052,
+            counted_tokens: 65,
+            bytes_per_token: 3.86,
+            session,
+            counted_steps: 0,
+            not_counted_steps: step,
+            turned,
+        };
+        let checks =
+            [None, Some(check(1, ReplayVerdict::CannotTell, false)), Some(check(3, ReplayVerdict::NotCounted, true)), Some(check(4, ReplayVerdict::NotCounted, false)), None];
+        for replay in &checks {
+            s.assistant(1, 1, &answer, &Reply::default(), replay.as_ref());
+        }
+        let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
+        let records: Vec<Value> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["type"] == "assistant/message").map(|r| r["data"].clone()).collect();
+        assert_eq!(records[0].get("reasoningReplay"), None, "no verdict, no field");
+        assert_eq!(
+            records[2]["reasoningReplay"],
+            json!({"step": 3, "verdict": "not-counted", "reasoningTokens": 4052, "countedTokens": 65, "bytesPerToken": 3.86, "session": "not-counted", "countedSteps": 0, "notCountedSteps": 3, "turned": true})
+        );
+        assert_eq!(records[3]["reasoningReplay"].get("turned"), None, "a check that turns nothing leaves the field out");
+        let (_, replay) = Session::open(&root, &s.id).unwrap();
+        assert_eq!((replay.reasoning_replay, replay.turns_to_not_counted), (Some(check(4, ReplayVerdict::NotCounted, false)), 1));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -492,7 +536,7 @@ mod tests {
         s.request_header(record::RequestConfig { provider: "p".into(), model: "m".into(), reasoning_effort: None, max_tokens: None }, &[], 1000);
         let reply = Reply { reasoning: "plan".into(), reasoning_form: Some(ReasoningForm::ReasoningContent), ..Default::default() };
         let call = Call { id: "c1".into(), name: "read".into(), arguments: "{}".into() };
-        s.assistant(1, 1, &Answer { reasoning: Reasoning::of("plan", reply.reasoning_form), calls: vec![call], ..Answer::default() }, &reply);
+        s.assistant(1, 1, &Answer { reasoning: Reasoning::of("plan", reply.reasoning_form), calls: vec![call], ..Answer::default() }, &reply, None);
         s.tool_call(1, 1, "c1", "read", "{\"file_path\": \"a");
         let long = s.tool_result(1, 1, "c1", "long", false, None);
         s.tool_result_pruned(long, "c1", "short");
@@ -534,7 +578,7 @@ mod tests {
             1000,
         );
         let call = Call { id: "c1".into(), name: "read".into(), arguments: "{}".into() };
-        s.assistant(1, 1, &Answer { text: "t".into(), reasoning: Reasoning::of("plan", None), calls: vec![call] }, &Reply::default());
+        s.assistant(1, 1, &Answer { text: "t".into(), reasoning: Reasoning::of("plan", None), calls: vec![call] }, &Reply::default(), None);
         s.tool_call(1, 1, "c1", "read", "{}");
         let result = s.tool_result(1, 1, "c1", "long", true, Some(&json!({"file_path": "/y"})));
         s.tool_result_pruned(result, "c1", "short");

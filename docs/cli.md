@@ -41,6 +41,20 @@ With `no_service` and `refused`, `server` says what the model server did, so tha
 | `message` | The `error.message` of the answer, or the start of its text. Without an answer, what went wrong. |
 | `retry_after_secs` | The wait that the server asked for in its last answer, with `Retry-After` or `retry-after-ms`. `null` if it asked for none. |
 
+`reasoning_replay` says whether the model server counted the reasoning that went back with the earlier answers of the main agent. A server that drops it gives a worker that decides again in each step, and the work takes much longer. The field is there only when at least one step allowed a verdict. [Sessions](sessions.md) says how crewhand measures it.
+
+```json
+"reasoning_replay": {"verdict": "not-counted", "counted_steps": 2, "not_counted_steps": 66, "turns_to_not_counted": 1}
+```
+
+| Field of `reasoning_replay` | Meaning |
+|---|---|
+| `verdict` | `counted`, `not-counted` or `cannot-tell`: the last verdict of the session, which several steps in a row agreed on. |
+| `counted_steps`, `not_counted_steps` | The steps of the whole session with each verdict. A short stretch without replay shows as a few steps not counted among many counted ones. |
+| `turns_to_not_counted` | How often the verdict turned to `not-counted`. At each turn, crewhand prints one warning on standard error. |
+
+A reader with an older version of the crate leaves the field out. A verdict word that its version does not know makes the field read as none, and the rest of the outcome stays.
+
 ## Exit status
 
 A Rust program reads the outcome and the exit status with the types `run::Outcome` and `run::Exit` of the crate `crewhand-protocol` of this repository. A `status` word that its version of the crate does not know reads there as an unknown status, which counts as a failed turn. Use a crewhand and a crate of matching versions.
