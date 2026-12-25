@@ -129,16 +129,40 @@
               "parameters": {
                 "additionalProperties": false,
                 "properties": {
+                  "context": {
+                    "description": "Lines to show around each match.",
+                    "type": "number"
+                  },
                   "include": {
                     "description": "File name filter, such as `*.ts`.",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "description": "Most matches to show.",
+                    "type": "number"
+                  },
+                  "output": {
+                    "description": "`files`: matches per file. `count`: the total.",
+                    "enum": [
+                      "lines",
+                      "files",
+                      "count"
+                    ],
                     "type": "string"
                   },
                   "path": {
                     "description": "File or folder. Default: the current folder.",
                     "type": "string"
                   },
+                  "paths": {
+                    "description": "Several files or folders.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
                   "pattern": {
-                    "description": "The regular expression.",
+                    "description": "The regular expression. `a|b` matches either.",
                     "type": "string"
                   }
                 },
@@ -583,16 +607,40 @@
               "parameters": {
                 "additionalProperties": false,
                 "properties": {
+                  "context": {
+                    "description": "Lines to show around each match.",
+                    "type": "number"
+                  },
                   "include": {
                     "description": "File name filter, such as `*.ts`.",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "description": "Most matches to show.",
+                    "type": "number"
+                  },
+                  "output": {
+                    "description": "`files`: matches per file. `count`: the total.",
+                    "enum": [
+                      "lines",
+                      "files",
+                      "count"
+                    ],
                     "type": "string"
                   },
                   "path": {
                     "description": "File or folder. Default: the current folder.",
                     "type": "string"
                   },
+                  "paths": {
+                    "description": "Several files or folders.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
                   "pattern": {
-                    "description": "The regular expression.",
+                    "description": "The regular expression. `a|b` matches either.",
                     "type": "string"
                   }
                 },
@@ -1018,16 +1066,40 @@
                 "parameters": {
                   "additionalProperties": false,
                   "properties": {
+                    "context": {
+                      "description": "Lines to show around each match.",
+                      "type": "number"
+                    },
                     "include": {
                       "description": "File name filter, such as `*.ts`.",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "description": "Most matches to show.",
+                      "type": "number"
+                    },
+                    "output": {
+                      "description": "`files`: matches per file. `count`: the total.",
+                      "enum": [
+                        "lines",
+                        "files",
+                        "count"
+                      ],
                       "type": "string"
                     },
                     "path": {
                       "description": "File or folder. Default: the current folder.",
                       "type": "string"
                     },
+                    "paths": {
+                      "description": "Several files or folders.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "pattern": {
-                      "description": "The regular expression.",
+                      "description": "The regular expression. `a|b` matches either.",
                       "type": "string"
                     }
                   },

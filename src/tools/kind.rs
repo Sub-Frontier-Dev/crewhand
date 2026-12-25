@@ -234,9 +234,13 @@ fn schema_grep(_: &[String]) -> Value {
         "grep",
         "Search file contents with a regular expression. Returns matching lines with line numbers, grouped by file.",
         json!({"type": "object", "properties": {
-                "pattern": string("The regular expression."),
+                "pattern": string("The regular expression. `a|b` matches either."),
                 "path": string("File or folder. Default: the current folder."),
-                "include": string("File name filter, such as `*.ts`.")
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Several files or folders."},
+                "include": string("File name filter, such as `*.ts`."),
+                "context": {"type": "number", "description": "Lines to show around each match."},
+                "limit": {"type": "number", "description": "Most matches to show."},
+                "output": {"type": "string", "enum": ["lines", "files", "count"], "description": "`files`: matches per file. `count`: the total."}
             }, "required": ["pattern"], "additionalProperties": false}),
     )
 }
