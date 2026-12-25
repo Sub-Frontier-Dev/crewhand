@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 pub(crate) use crewhand_protocol::{Lenient, ReasoningForm};
 
-use crate::config::{Choice, Endpoint, Model};
+use crate::config::{Choice, Endpoint, Model, ReasoningHistory};
 
 pub(crate) use openai::Chunk;
 
@@ -200,6 +200,22 @@ impl Request<'_> {
     pub(crate) fn body(&self) -> Value {
         openai::body(self, family(self.endpoint.wire))
     }
+
+    /// What `body`, the body of this request, sent, for the measure of the replay of reasoning.
+    pub(crate) fn sent(&self, body: &Value) -> Sent {
+        let plain = Model { reasoning_history: ReasoningHistory::Drop, ..self.model.clone() };
+        let plain_bytes = Request { model: &plain, ..*self }.body().to_string().len();
+        Sent { plain_bytes: u64::try_from(plain_bytes).unwrap_or(u64::MAX), reasoning: body.to_string().len() != plain_bytes }
+    }
+}
+
+/// The size of a request body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sent {
+    /// The bytes of the body without the reasoning of the earlier answers.
+    pub plain_bytes: u64,
+    /// The body held reasoning of earlier answers.
+    pub reasoning: bool,
 }
 
 /// A body that asks for an answer without tool calls.

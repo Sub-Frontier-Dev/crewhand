@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::ReplayVerdict;
+
 /// The exit status of `crewhand run`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -133,6 +135,23 @@ pub struct Outcome {
     /// What the model server said, for the statuses `no_service` and `refused`.
     #[serde(default)]
     pub server: Option<Server>,
+    /// Whether the requests of the main agent counted the reasoning that went back with its earlier
+    /// answers. None when no step allowed a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::lenient")]
+    pub reasoning_replay: Option<ReplaySummary>,
+}
+
+/// The verdicts on the reasoning that went back to the server, over the whole session of an agent.
+/// A short stretch without replay shows as a few `not_counted_steps` among many `counted_steps`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplaySummary {
+    /// The verdict of the session at the end: the last one that several steps in a row agreed on.
+    pub verdict: ReplayVerdict,
+    pub counted_steps: u64,
+    pub not_counted_steps: u64,
+    /// How often the verdict of the session turned to `not-counted`. crewhand warns at each turn.
+    pub turns_to_not_counted: u64,
 }
 
 #[cfg(test)]
@@ -159,6 +178,20 @@ mod tests {
         let older: Outcome = serde_json::from_str(r#"{"status":"failed","report":"","error":"x","session_id":"s","usage":{}}"#).unwrap();
         assert_eq!((older.server, older.usage), (None, Totals::default()));
         assert!(serde_json::from_str::<Outcome>(r#"{"report":"no status"}"#).is_err());
+    }
+
+    #[test]
+    fn the_outcome_names_the_verdict_on_the_replay_of_reasoning_and_an_unknown_form_reads_as_none() {
+        let with = r#"{"status":"completed","report":"r","error":null,"session_id":"s","usage":{"requests":9,"input_tokens":2,"cached_tokens":0,"output_tokens":3},"server":null,"reasoning_replay":{"verdict":"not-counted","counted_steps":2,"not_counted_steps":66,"turns_to_not_counted":1}}"#;
+        let outcome: Outcome = serde_json::from_str(with).unwrap();
+        let expected = ReplaySummary { verdict: ReplayVerdict::NotCounted, counted_steps: 2, not_counted_steps: 66, turns_to_not_counted: 1 };
+        assert_eq!(outcome.reasoning_replay.as_ref(), Some(&expected));
+        assert_eq!(serde_json::to_string(&outcome).unwrap(), with);
+        let none = Outcome { reasoning_replay: None, ..outcome.clone() };
+        assert!(!serde_json::to_string(&none).unwrap().contains("reasoning_replay"), "no verdict, no field");
+        let newer = with.replace("\"not-counted\"", "\"half-counted\"");
+        let read: Outcome = serde_json::from_str(&newer).unwrap();
+        assert_eq!((read.status, read.reasoning_replay), (Status::Completed, None), "a verdict that this version does not know loses only itself");
     }
 
     #[test]

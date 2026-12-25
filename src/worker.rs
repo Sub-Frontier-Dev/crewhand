@@ -35,6 +35,7 @@ pub struct Setup {
 pub struct Progress {
     session: OnceLock<String>,
     usage: Mutex<Totals>,
+    replay: Mutex<Option<ReplaySummary>>,
 }
 
 impl Progress {
@@ -55,6 +56,16 @@ impl Progress {
     pub fn usage(&self) -> Totals {
         crate::lock(&self.usage).clone()
     }
+
+    /// Keeps the verdicts on the replay of reasoning of the main agent so far.
+    pub fn set_reasoning_replay(&self, replay: Option<ReplaySummary>) {
+        *crate::lock(&self.replay) = replay;
+    }
+
+    /// The verdicts on the replay of reasoning of the main agent so far.
+    pub fn reasoning_replay(&self) -> Option<ReplaySummary> {
+        crate::lock(&self.replay).clone()
+    }
 }
 
 pub enum Start {
@@ -66,17 +77,25 @@ pub enum Start {
     },
 }
 
-pub use crewhand_protocol::run::{Exit, Outcome, Status};
+pub use crewhand_protocol::run::{Exit, Outcome, ReplaySummary, Status};
 
 /// The outcome of a worker that could not start its turn.
 pub fn not_started(error: &anyhow::Error) -> Outcome {
-    Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default(), server: None }
+    Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default(), server: None, reasoning_replay: None }
 }
 
 /// The outcome of a worker that a signal stopped, with its session and tokens so far.
 pub fn stopped(progress: &Progress) -> Outcome {
     let error = Some("stopped by a signal".to_string());
-    Outcome { status: Status::Stopped, report: String::new(), error, session_id: progress.session(), usage: progress.usage(), server: None }
+    Outcome {
+        status: Status::Stopped,
+        report: String::new(),
+        error,
+        session_id: progress.session(),
+        usage: progress.usage(),
+        server: None,
+        reasoning_replay: progress.reasoning_replay(),
+    }
 }
 
 pub(crate) enum Begin {
@@ -137,6 +156,7 @@ pub(crate) fn agent_for(shared: &Arc<Shared>, begin: Begin, sessions: &Path, cwd
         Begin::Resume((session, replay), input) => {
             let mut agent = Agent::new(shared.clone(), Profile::main(&shared.config), session, replay.history);
             agent.set_last_prompt(replay.last_prompt);
+            agent.resume_replay(replay.reasoning_replay.as_ref(), replay.turns_to_not_counted);
             if let Some(folder) = &replay.cwd {
                 agent.set_cwd(folder);
             }
@@ -167,13 +187,14 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
     };
     let session_id = Some(agent.session.id.clone());
     let usage = agent.usage.clone();
+    let reasoning_replay = agent.reasoning_replay();
     let Some(result) = result else {
         let error = format!("the turn reached its time limit of {} s", limit.unwrap_or_default());
-        return Outcome { status: Status::TimedOut, report: String::new(), error: Some(error), session_id, usage, server: None };
+        return Outcome { status: Status::TimedOut, report: String::new(), error: Some(error), session_id, usage, server: None, reasoning_replay };
     };
     match result {
-        Ok(report) => Outcome { status: Status::Completed, report, error: None, session_id, usage, server: None },
-        Err(Stop::Malformed(why)) => Outcome { status: Status::Malformed, report: String::new(), error: Some(why), session_id, usage, server: None },
+        Ok(report) => Outcome { status: Status::Completed, report, error: None, session_id, usage, server: None, reasoning_replay },
+        Err(Stop::Malformed(why)) => Outcome { status: Status::Malformed, report: String::new(), error: Some(why), session_id, usage, server: None, reasoning_replay },
         Err(Stop::Failed(e)) => {
             let server = e.downcast_ref::<Unserved>().cloned();
             let status = match server.as_ref().map(|s| s.why) {
@@ -181,7 +202,7 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
                 Some(Why::Refused) => Status::Refused,
                 None => Status::Failed,
             };
-            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage, server: server.map(|unserved| unserved.server()) }
+            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage, server: server.map(|unserved| unserved.server()), reasoning_replay }
         }
     }
 }

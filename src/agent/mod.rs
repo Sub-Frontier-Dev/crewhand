@@ -16,7 +16,8 @@ use crate::hooks::{self, AgentFacts, Answer, Extension, Facts, Hooks};
 use crate::llm::{self, Totals};
 use crate::prompts::{Prompts, Text};
 use crate::repeat;
-use crate::session::record::{Code, Fault, Reason, RequestConfig};
+use crate::replay;
+use crate::session::record::{Code, Fault, Reason, ReplayCheck, RequestConfig};
 use crate::session::{Held, Session, Source};
 use crate::tools::kind::{Access, Builtin, Tool, fix_names};
 use crate::tools::{self, Skill, bash, mcp};
@@ -126,6 +127,8 @@ pub(crate) struct Agent {
     malformed_row: u32,
     hooks: Hooks,
     repeats: repeat::Guard,
+    /// The verdicts on whether the server counted the reasoning that went back.
+    replay: replay::Watch,
     pub usage: Totals,
     progress: Option<Arc<crate::worker::Progress>>,
     tools: Vec<Value>,
@@ -210,6 +213,7 @@ impl Agent {
             malformed_row: 0,
             hooks,
             repeats: repeat::Guard::default(),
+            replay: replay::Watch::default(),
             usage: Totals::default(),
             progress: None,
             kinds: list.iter().filter_map(|t| Tool::parse(t["name"].as_str().unwrap_or(""))).collect(),
@@ -232,6 +236,32 @@ impl Agent {
         if let Some(progress) = &self.progress {
             progress.set_usage(&self.usage);
         }
+    }
+
+    /// The verdicts on the replay of reasoning of a continued session, from its records.
+    pub(crate) fn resume_replay(&mut self, last: Option<&ReplayCheck>, turns_to_not_counted: u64) {
+        self.replay = replay::Watch::resumed(last, turns_to_not_counted);
+    }
+
+    pub(crate) fn reasoning_replay(&self) -> Option<crate::worker::ReplaySummary> {
+        self.replay.summary()
+    }
+
+    /// Judges the reasoning of the answer before `reply` by the prompt of its request, and warns
+    /// when the verdict of the session turns.
+    fn measure(&mut self, reply: &Reply, sent: wire::Sent) -> Option<ReplayCheck> {
+        let visible = reply.text.len() + reply.calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>();
+        let reasoning = replay::reasoning_tokens(reply.usage.reasoning, reply.usage.output, reply.reasoning.len(), visible);
+        let point = replay::Point { prompt: reply.usage.prompt(), plain_bytes: sent.plain_bytes, reasoning };
+        let check = self.replay.observe(self.step, point, sent.reasoning)?;
+        let history = self.shared.config.model(&self.choice.model).reasoning_history;
+        if let Some(warning) = replay::warning(&check, &self.session.id, history, self.replay.summary().map_or(0, |s| s.turns_to_not_counted)) {
+            eprintln!("{warning}");
+        }
+        if let Some(progress) = &self.progress {
+            progress.set_reasoning_replay(self.replay.summary());
+        }
+        Some(check)
     }
 
     pub(crate) fn set_last_prompt(&mut self, tokens: u64) {
@@ -311,6 +341,7 @@ impl Agent {
         let model = compact::Model { endpoint: &endpoint, client: &shared.client, choice: &choice, entry: &entry, policy, prompts: &shared.prompts, end_above };
         let spec = model.spec();
         let Some(measure) = compact::due(&self.history, self.sent_len, self.last_prompt, &spec, force) else { return Ok(()) };
+        self.replay.interrupt();
         let Some(cut) = compact::prune_or_cut(&mut self.compact_history(), &spec, measure, force) else { return Ok(()) };
         let coming = hooks::Compaction { cwd: &self.cwd, session_id: &self.session.id, summary: None };
         let instructions = self.hooks.before_compact(&coming).await;
@@ -379,7 +410,7 @@ impl Agent {
         report
     }
 
-    async fn request(&mut self) -> Result<Reply, Stop> {
+    async fn request(&mut self) -> Result<(Reply, wire::Sent), Stop> {
         let mut overflowed = false;
         loop {
             self.compact(false).await?;
@@ -388,6 +419,9 @@ impl Agent {
             let model = shared.config.model(&self.choice.model);
             let header = Some((self.choice.clone(), self.tools.len()));
             if header != self.header {
+                if self.header.as_ref().is_none_or(|(before, _)| before.model != self.choice.model) {
+                    self.replay.new_model();
+                }
                 self.header = header;
                 let config =
                     RequestConfig { provider: endpoint.name.clone(), model: self.choice.model.clone(), reasoning_effort: self.choice.effort.clone(), max_tokens: model.max_tokens };
@@ -396,14 +430,16 @@ impl Agent {
             let mut messages = vec![Message::System(self.system_prompt())];
             messages.extend(self.history.iter().map(|h| h.message.clone()));
             let tools = self.request_tools();
-            let body = wire::Request { endpoint, model: &model, choice: &self.choice, messages: &messages, tools: &tools, max_tokens: None }.body();
+            let request = wire::Request { endpoint, model: &model, choice: &self.choice, messages: &messages, tools: &tools, max_tokens: None };
+            let body = request.body();
+            let sent = request.sent(&body);
             drop(messages);
             self.sent_len = self.history.len();
             match llm::complete(&shared.client, &crate::config::with_session(endpoint, &self.session.id), &body).await {
                 Ok(reply) => {
                     llm::count(&mut self.usage, &reply.usage);
                     self.publish_usage();
-                    return Ok(reply);
+                    return Ok((reply, sent));
                 }
                 // The server says that the request is too long: compact all that can go, once.
                 Err(e) if !overflowed && compact::is_overflow(&format!("{e:#}")) => {
@@ -426,12 +462,13 @@ impl Agent {
             self.deliver();
             self.step += 1;
             self.session.step_start(self.turn, self.step);
-            let reply = self.request().await?;
+            let (reply, sent) = self.request().await?;
             self.last_prompt = reply.usage.prompt();
+            let replay = self.measure(&reply, sent);
             let (parsed, sent) = self.parse_calls(&reply)?;
             // The session records the answer that the history holds, and a replay reads it back.
             let answer = wire::Answer::of(&reply, &sent);
-            let seq = self.session.assistant(self.turn, self.step, &answer, &reply);
+            let seq = self.session.assistant(self.turn, self.step, &answer, &reply, replay.as_ref());
             self.history.push(Held { seq, message: Message::Assistant(answer) });
             if reply.calls.is_empty() {
                 self.session.step_end(self.turn, self.step);
@@ -454,6 +491,9 @@ impl Agent {
             // them sends a message for it.
             let _ = self.after_answer(&reply).await;
             self.run_calls(&reply.calls, parsed).await;
+            if !self.images.is_empty() {
+                self.replay.interrupt();
+            }
             for image in std::mem::take(&mut self.images) {
                 let seq = self.session.user_message("[an image of read_image]", Source::Image);
                 self.history.push(Held { seq, message: image });

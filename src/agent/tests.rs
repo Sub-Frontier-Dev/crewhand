@@ -32,10 +32,13 @@ async fn scripted_model(listener: tokio::net::TcpListener, bodies: Arc<Mutex<Vec
         let number = bodies.lock().unwrap().len();
         let (delta, finish, prompt) = decide(&body, number);
         bodies.lock().unwrap().push(body);
+        // Reasoning counts four characters to the token, as plain English does.
+        let reasoning = delta["reasoning_content"].as_str().map_or(0, |r| r.len() as u64 / 4);
+        let usage = json!({"prompt_tokens": prompt, "completion_tokens": reasoning + 1, "completion_tokens_details": {"reasoning_tokens": reasoning}});
         let events = format!(
             "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
             json!({"choices": [{"index": 0, "delta": delta}]}),
-            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": prompt, "completion_tokens": 1}})
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage})
         );
         let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}");
         socket.write_all(answer.as_bytes()).await.unwrap();
@@ -625,4 +628,69 @@ async fn file_tools_of_one_answer_overlap_and_leave_the_runtime_free() {
     assert!(a.is_ok() && b.is_ok());
     assert!(started.elapsed() < Duration::from_millis(750), "the two calls ran one after the other: {:?}", started.elapsed());
     assert!(ticker.await.unwrap().duration_since(started) < Duration::from_millis(300), "a timer waited for the file tools");
+}
+
+/// Six steps with 4000 characters of reasoning each, then the end. The prompt tokens are the bytes
+/// of the body without reasoning by four, so the server counts no reasoning that goes back.
+fn thinking_steps(body: &Value, n: usize) -> (Value, &'static str, u64) {
+    let mut plain = body.clone();
+    for message in plain["messages"].as_array_mut().unwrap() {
+        message.as_object_mut().unwrap().remove("reasoning_content");
+    }
+    let prompt = plain.to_string().len() as u64 / 4;
+    if n < 6 {
+        let mut delta = calls(&[("read", r#"{"file_path": "a.txt"}"#)]);
+        delta["reasoning_content"] = json!(format!("{n} ").repeat(2000));
+        (delta, "tool_calls", prompt)
+    } else {
+        (json!({"content": "done"}), "stop", prompt)
+    }
+}
+
+/// The same server, but it counts the reasoning that goes back.
+fn thinking_steps_counted(body: &Value, n: usize) -> (Value, &'static str, u64) {
+    let (delta, finish, prompt) = thinking_steps(body, n);
+    let reasoning: u64 = body["messages"].as_array().unwrap().iter().filter_map(|m| m["reasoning_content"].as_str()).map(|r| r.len() as u64 / 4).sum();
+    (delta, finish, prompt + reasoning)
+}
+
+fn replay_checks(agent: &Agent, root: &std::path::Path) -> Vec<Value> {
+    let file = root.join("sessions").join(&agent.session.id).join("session.v4.jsonl.zstd");
+    let records: Vec<Value> = crate::session::read_text(&file).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    records.iter().filter(|r| r["type"] == "assistant/message").filter_map(|r| r["data"].get("reasoningReplay").cloned()).collect()
+}
+
+#[tokio::test]
+async fn a_server_that_drops_the_reasoning_turns_the_session_to_not_counted_after_three_steps() {
+    let (mut agent, _, root) = scripted_agent(thinking_steps, None, 10).await;
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let checks = replay_checks(&agent, &root);
+    let seen: Vec<(u64, &str, &str, bool)> =
+        checks.iter().map(|c| (c["step"].as_u64().unwrap(), c["verdict"].as_str().unwrap(), c["session"].as_str().unwrap(), c.get("turned").is_some())).collect();
+    assert_eq!(
+        seen,
+        [
+            (1, "not-counted", "cannot-tell", false),
+            (2, "not-counted", "cannot-tell", false),
+            (3, "not-counted", "not-counted", true),
+            (4, "not-counted", "not-counted", false),
+            (5, "not-counted", "not-counted", false),
+            (6, "not-counted", "not-counted", false),
+        ]
+    );
+    let summary = agent.reasoning_replay().unwrap();
+    assert_eq!((summary.verdict, summary.counted_steps, summary.not_counted_steps, summary.turns_to_not_counted), (crate::session::record::ReplayVerdict::NotCounted, 0, 6, 1));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_server_that_counts_the_reasoning_turns_the_session_to_counted() {
+    let (mut agent, _, root) = scripted_agent(thinking_steps_counted, None, 10).await;
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let checks = replay_checks(&agent, &root);
+    assert_eq!(checks.len(), 6);
+    assert!(checks.iter().all(|c| c["verdict"] == "counted" && c["countedTokens"].as_i64().unwrap().abs_diff(1000) < 100), "{checks:?}");
+    let summary = agent.reasoning_replay().unwrap();
+    assert_eq!((summary.verdict, summary.counted_steps, summary.turns_to_not_counted), (crate::session::record::ReplayVerdict::Counted, 6, 0));
+    std::fs::remove_dir_all(root).unwrap();
 }

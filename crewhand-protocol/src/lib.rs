@@ -37,6 +37,20 @@ impl ReasoningForm {
     }
 }
 
+/// Whether the requests of an agent counted the reasoning that went back with its earlier answers,
+/// as the prompt tokens of the server show it. The words are those of the session records and of
+/// the outcome of `crewhand run`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplayVerdict {
+    /// Too few steps with enough reasoning to judge, or numbers that do not allow it.
+    #[default]
+    CannotTell,
+    Counted,
+    /// The server dropped the reasoning, so the model does not see what it thought before.
+    NotCounted,
+}
+
 /// Why the model server did not serve a turn. The serde word is the `code` of the end of the turn
 /// in the session file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
