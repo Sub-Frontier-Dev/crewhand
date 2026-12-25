@@ -90,7 +90,7 @@ impl Agent {
                 blocking(move |a| fs::read(&cwd, &view, &a, budget, call_budget), args).await
             }
             Tool::Builtin(Builtin::Glob) => blocking(move |a| fs::glob(&cwd, &view, &a), args).await,
-            Tool::Builtin(Builtin::Grep) => blocking(move |a| fs::grep(&cwd, &view, &a), args).await,
+            Tool::Builtin(Builtin::Grep) => blocking(move |a| crate::tools::grep::grep(&cwd, &view, &a), args).await,
             Tool::Builtin(Builtin::Skill) => tools::load_skill(&self.skills, args["name"].as_str().unwrap_or("")).map_err(|e| anyhow!(e)),
             Tool::Builtin(Builtin::JobOutput) => bash::job_output(&self.jobs, args).await,
             Tool::Builtin(Builtin::JobList) => Ok(bash::job_list(&self.jobs)),
