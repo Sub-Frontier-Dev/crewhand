@@ -9,14 +9,19 @@
 //! high and xhigh, as the card of the model says. So the level medium sends low, and max sends
 //! xhigh, the top word. The form rests on the configs that run these models, not on a refusal of
 //! the server.
+//!
+//! The output limit goes in `max_tokens`: the API of Alibaba reads only that field for several Qwen
+//! models. The servers that run the weights and the routers read it too.
 
 use super::ReasoningForm;
 use super::openai::{Family, History, Store};
+use crate::config::MaxTokensField;
 
 pub(super) const FAMILY: Family = Family {
     history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
     store: Store::Sent,
     efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh")]),
+    max_tokens_field: MaxTokensField::MaxTokens,
 };
 
 #[cfg(test)]

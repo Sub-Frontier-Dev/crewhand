@@ -160,6 +160,9 @@ pub struct Model {
     /// Without it, the form that the server used for it. A router can send the reasoning in a field
     /// that the chat template of the model does not read. A list sends it in each of its fields.
     pub reasoning_field: Option<ReasoningFields>,
+    /// The request field that carries `max_tokens`. Without it, the field that the servers of the
+    /// wire format of the endpoint read.
+    pub max_tokens_field: Option<MaxTokensField>,
     /// The name of the server of the model, one of `endpoints`. Empty: the main `endpoint`.
     pub endpoint: String,
 }
@@ -175,6 +178,7 @@ impl Default for Model {
             compaction: None,
             reasoning_history: ReasoningHistory::default(),
             reasoning_field: None,
+            max_tokens_field: None,
             endpoint: String::new(),
         }
     }
@@ -234,6 +238,17 @@ impl<'de> Deserialize<'de> for ReasoningFields {
         }
         deserializer.deserialize_any(Fields)
     }
+}
+
+/// The request field that carries the most tokens of an answer. Some servers read only one of them
+/// and ignore the other, so a limit in the wrong field has no effect.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MaxTokensField {
+    /// The older name, which most servers outside OpenAI read.
+    MaxTokens,
+    /// The current name of the API of OpenAI.
+    MaxCompletionTokens,
 }
 
 /// Whether the history of a request holds the reasoning of the earlier answers. Some APIs ask for

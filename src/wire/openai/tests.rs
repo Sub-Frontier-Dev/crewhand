@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{Choice, Endpoint, ThinkingBudget};
+use crate::config::{Choice, Endpoint, MaxTokensField, ThinkingBudget};
 use crate::wire::{Call, Reasoning, Reply, Served, Wire};
 
 fn read(chunks: &[Value]) -> Reply {
@@ -333,4 +333,26 @@ fn the_size_of_a_body_without_its_reasoning_is_that_of_the_body_that_sends_none(
     let plain = [Message::System("Be brief.".into()), Message::user("Hi.")];
     let request = Request { endpoint: &endpoint(Wire::OpenAi), model: &Model::default(), choice: &choice, messages: &plain, tools: &[], max_tokens: None };
     assert!(!request.sent(&request.body()).reasoning, "a conversation without reasoning sends none");
+}
+
+#[test]
+fn the_output_limit_goes_in_the_field_that_the_servers_of_each_family_read() {
+    use crate::wire::testing::{body, endpoint};
+    let limited = Model { max_tokens: Some(100), ..Model::default() };
+    let rows =
+        [(Wire::OpenAi, "max_completion_tokens"), (Wire::Mistral, "max_completion_tokens"), (Wire::DeepSeek, "max_tokens"), (Wire::Glm, "max_tokens"), (Wire::Qwen, "max_tokens")];
+    for (wire, field) in rows {
+        let sent = body(&endpoint(wire), &limited, None, &[]);
+        let fields: Vec<&str> = ["max_tokens", "max_completion_tokens"].into_iter().filter(|f| sent.get(*f).is_some()).collect();
+        assert_eq!((fields, &sent[field]), (vec![field], &json!(100)), "{wire:?}");
+        assert!(body(&endpoint(wire), &Model::default(), None, &[]).get(field).is_none(), "{wire:?}: no limit, no field");
+    }
+    let named = |field| Model { max_tokens_field: Some(field), ..limited.clone() };
+    let own = body(&endpoint(Wire::DeepSeek), &named(MaxTokensField::MaxCompletionTokens), None, &[]);
+    assert_eq!((own.get("max_tokens"), &own["max_completion_tokens"]), (None, &json!(100)), "the model wins over the family");
+    let own = body(&endpoint(Wire::OpenAi), &named(MaxTokensField::MaxTokens), None, &[]);
+    assert_eq!((own.get("max_completion_tokens"), &own["max_tokens"]), (None, &json!(100)));
+    let choice = Choice { model: "m".into(), effort: None };
+    let summary = Request { endpoint: &endpoint(Wire::Glm), model: &Model::default(), choice: &choice, messages: &[], tools: &[], max_tokens: Some(500) }.body();
+    assert_eq!((summary.get("max_completion_tokens"), &summary["max_tokens"]), (None, &json!(500)), "the limit of a summary request goes the same way");
 }
