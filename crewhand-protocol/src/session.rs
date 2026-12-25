@@ -281,6 +281,10 @@ pub struct Assistant {
     pub served_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_provider: Option<String>,
+    /// The headers of the answer that `endpoint.record_headers` names, under the names that the
+    /// config gives them. A header that the answer did not have is not there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub served_headers: BTreeMap<String, String>,
 }
 
 /// The message of an answer: its parts in the order reasoning, text, tool calls.

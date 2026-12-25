@@ -51,6 +51,7 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `extra_body` | none | Fields that go into each request body as they are, such as `top_k`. They replace a field of crewhand with the same name. |
 | `send_store` | the wire format decides | `true`: each request says `"store": false`, so that the server keeps no copy of the conversation. Set it to `false` for a server that refuses a field that it does not know. Without it, each wire format but `mistral` sends the field. |
 | `session_header` | none | A header that carries the session id, for servers that route by session. Each agent sends its own. |
+| `record_headers` | none | Names of headers of an answer that the session records with it, such as the id that a gateway gives each request. A reader can then find out what served an answer. See [sessions](sessions.md). |
 | `wire` | `openai` | The wire format of the server: `openai`, `mistral`, `deepseek`, `qwen` or `glm`. It decides the form of each request body. See below. |
 | `name` | `default` | The name of the server in the session records. |
 

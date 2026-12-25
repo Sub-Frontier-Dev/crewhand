@@ -21,6 +21,8 @@ mod qwen;
 #[cfg(test)]
 mod testing;
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -167,11 +169,13 @@ pub(crate) struct Reply {
 
 /// The model and the provider that the server names in its answer. A server often names the full
 /// name of the model that an alias of the request stands for, and a router names the provider that
-/// it chose. Each is None when the server does not name it.
+/// it chose. Each is None when the server does not name it. `headers` holds the headers of the
+/// answer that the endpoint names in `record_headers`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Served {
     pub model: Option<String>,
     pub provider: Option<String>,
+    pub headers: BTreeMap<String, String>,
 }
 
 impl Reply {

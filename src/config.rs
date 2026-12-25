@@ -139,6 +139,20 @@ fn check_headers(place: &str, headers: &BTreeMap<String, String>) -> Result<()> 
     Ok(())
 }
 
+/// HTTP names are the same in any case, so two names that differ only in case would record one
+/// header twice.
+fn check_recorded_headers(place: &str, names: &[String]) -> Result<()> {
+    for (n, name) in names.iter().enumerate() {
+        if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
+            bail!("{place} names {name:?}, which HTTP does not allow as the name of a header");
+        }
+        if names.iter().take(n).any(|earlier| earlier.eq_ignore_ascii_case(name)) {
+            bail!("{place} names the header {name:?} twice: name it once");
+        }
+    }
+    Ok(())
+}
+
 pub fn load(files: &[PathBuf]) -> Result<Config> {
     let config = read(files)?;
     check(&config)?;
@@ -326,6 +340,7 @@ fn check_server(field: &str, server: &Endpoint) -> Result<()> {
     if let Some(name) = &server.session_header {
         check_headers(&format!("{field}.session_header"), &BTreeMap::from([(name.clone(), "session".to_string())]))?;
     }
+    check_recorded_headers(&format!("{field}.record_headers"), &server.record_headers)?;
     match &server.api_key_env {
         Some(name) => check_bearer(&format!("the server {field}"), name, &server.headers),
         None => Ok(()),

@@ -190,13 +190,37 @@ async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Re
         });
     }
     let streamed = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("event-stream"));
+    let headers = recorded_headers(response.headers(), &endpoint.record_headers);
     let mut collector = Collector::default();
-    if !streamed {
+    let mut reply = if streamed {
+        read_stream(response, collector, idle).await?
+    } else {
         let whole: Lenient<Chunk> = response.json().await.map_err(|e| Failure::Passing(anyhow!("a broken answer of the model server: {e}"), None))?;
         collector.add(whole.0.unwrap_or_default()).map_err(broken)?;
-        return Ok(collector.finish());
+        collector.finish()
+    };
+    reply.served.headers = headers;
+    Ok(reply)
+}
+
+/// The most bytes of the value of one recorded header. A header can be long, and the session
+/// records it with each answer.
+const RECORDED_HEADER_BYTES: usize = 512;
+
+/// The headers of an answer that `names` lists, under the names as given. Several values of one
+/// name are joined with `, `, as HTTP allows. A header that the answer does not have is left out.
+fn recorded_headers(headers: &reqwest::header::HeaderMap, names: &[String]) -> std::collections::BTreeMap<String, String> {
+    let mut recorded = std::collections::BTreeMap::new();
+    for name in names {
+        let values: Vec<String> = headers.get_all(name.as_str()).iter().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).collect();
+        if values.is_empty() {
+            continue;
+        }
+        let value = values.join(", ");
+        let cut = value.floor_char_boundary(RECORDED_HEADER_BYTES);
+        recorded.insert(name.clone(), value.get(..cut).unwrap_or(&value).to_string());
     }
-    read_stream(response, collector, idle).await
+    recorded
 }
 
 /// An answer that the collector refused fails like a stream that broke: the next try can be whole.
@@ -349,6 +373,40 @@ mod tests {
         let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
         assert!(error.to_string().contains("a broken answer: it has a tool call with the index 4000000000, and an answer has at most 256 tool calls"), "{error}");
         assert_eq!(requests(&count), 3);
+    }
+
+    #[tokio::test]
+    async fn the_reply_holds_the_headers_that_the_endpoint_records_as_the_answer_sent_them() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let long = "b".repeat(RECORDED_HEADER_BYTES + 40);
+        let headers = format!("X-Request-Id: req-1\r\nx-hop: a\r\nx-hop: b\r\nx-long: {long}\r\nx-other: not-asked\r\n");
+        let chunk = r#"{"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}"#;
+        let streamed = headed("200 OK", "text/event-stream", &headers, &format!("data: {chunk}\n\ndata: [DONE]\n\n"));
+        let whole = headed("200 OK", "application/json", &headers, OK);
+        for answer in [streamed, whole] {
+            let (mut endpoint, _) = server(vec![answer]).await;
+            endpoint.record_headers = vec!["x-request-id".into(), "X-Hop".into(), "x-long".into(), "x-missing".into()];
+            let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+            let expected: std::collections::BTreeMap<String, String> =
+                [("x-request-id", "req-1".to_string()), ("X-Hop", "a, b".to_string()), ("x-long", long.get(..RECORDED_HEADER_BYTES).unwrap().to_string())]
+                    .into_iter()
+                    .map(|(n, v)| (n.to_string(), v))
+                    .collect();
+            assert_eq!((reply.text.as_str(), &reply.served.headers), ("hi", &expected));
+        }
+        let (endpoint, _) = server(vec![headed("200 OK", "application/json", &headers, OK)]).await;
+        assert!(complete(&client, &endpoint, &json!({})).await.unwrap().served.headers.is_empty(), "without the setting, no header");
+    }
+
+    #[test]
+    fn a_recorded_header_is_cut_at_a_character_and_a_value_that_is_not_text_is_kept_as_far_as_it_reads() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let wide = "ä".repeat(RECORDED_HEADER_BYTES);
+        headers.insert("x-wide", reqwest::header::HeaderValue::from_bytes(wide.as_bytes()).unwrap());
+        headers.insert("x-bytes", reqwest::header::HeaderValue::from_bytes(b"ok\xff").unwrap());
+        let recorded = recorded_headers(&headers, &["x-wide".into(), "x-bytes".into()]);
+        assert_eq!(recorded["x-wide"], "ä".repeat(RECORDED_HEADER_BYTES / 2));
+        assert_eq!(recorded["x-bytes"], "ok\u{fffd}");
     }
 
     #[tokio::test]

@@ -276,7 +276,7 @@ fn a_server_that_refuses_the_store_field_gets_none() {
 
 #[test]
 fn an_answer_keeps_the_model_and_the_provider_that_the_server_names() {
-    let served = |model: Option<&str>, provider: Option<&str>| Served { model: model.map(str::to_string), provider: provider.map(str::to_string) };
+    let served = |model: Option<&str>, provider: Option<&str>| Served { model: model.map(str::to_string), provider: provider.map(str::to_string), ..Served::default() };
     // The chunks of a router name the full model and the provider in each chunk.
     let routed = [
         json!({"id": "gen-1", "model": "deepseek/deepseek-chat", "provider": "DeepInfra", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": "Hi"}}]}),
