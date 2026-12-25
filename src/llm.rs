@@ -197,7 +197,7 @@ async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Re
     } else {
         let whole: Lenient<Chunk> = response.json().await.map_err(|e| Failure::Passing(anyhow!("a broken answer of the model server: {e}"), None))?;
         collector.add(whole.0.unwrap_or_default()).map_err(broken)?;
-        collector.finish()
+        ended(true, collector.finish())?
     };
     reply.served.headers = headers;
     Ok(reply)
@@ -260,8 +260,13 @@ async fn read_stream(response: reqwest::Response, mut collector: Collector, idle
             collector.add(chunk).map_err(broken)?;
         }
     }
-    let reply = collector.finish();
-    match stream_end(done, &reply) {
+    ended(done, collector.finish())
+}
+
+/// The reply of an answer that ended, if the answer is whole. `marked` says that the answer came
+/// to its end: the end marker of a stream, or a body that is not a stream.
+fn ended(marked: bool, reply: Reply) -> Result<Reply, Failure> {
+    match stream_end(marked, &reply) {
         StreamEnd::Whole => {
             if reply.finish.is_empty() {
                 // The marker alone does not prove a whole answer: a gateway can send it after its own server cut the answer.
@@ -270,6 +275,7 @@ async fn read_stream(response: reqwest::Response, mut collector: Collector, idle
             Ok(reply)
         }
         StreamEnd::Cut => Err(Failure::Passing(anyhow!("the stream of the model server ended before the end of the answer"), None)),
+        StreamEnd::Filtered => Err(Failure::Passing(anyhow!("the content filter of the model server stopped the answer before its end"), None)),
         StreamEnd::Empty => Err(Failure::Passing(anyhow!("the stream of the model server ended without an answer"), None)),
     }
 }
@@ -280,17 +286,22 @@ enum StreamEnd {
     Whole,
     /// The connection closed in the middle of the answer.
     Cut,
+    /// The server stopped the answer itself, and what it sent can stop in the middle of a sentence.
+    Filtered,
     Empty,
 }
 
 /// A server ends an answer with a finish reason, with the end marker of the stream, or with both.
 /// A stream with neither was cut on the way: what it holds can stop in the middle of a text or of
-/// the arguments of a call, so it is no answer.
+/// the arguments of a call, so it is no answer. Neither is an answer that the content filter of the
+/// server stopped. An answer that reached the output limit is one: the loop can ask the model to go on.
 fn stream_end(marked: bool, reply: &Reply) -> StreamEnd {
     if reply.finish.is_empty() && reply.text.is_empty() && reply.calls.is_empty() && reply.reasoning.is_empty() {
         StreamEnd::Empty
     } else if !marked && reply.finish.is_empty() {
         StreamEnd::Cut
+    } else if reply.stopped_by_filter() {
+        StreamEnd::Filtered
     } else {
         StreamEnd::Whole
     }
@@ -512,6 +523,22 @@ mod tests {
             let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
             assert_eq!((reply.text.as_str(), reply.finish.as_str(), requests(&count)), ("yes", "stop", 2), "{cut}");
         }
+        // An answer that the filter of the server stopped is cut too, in a stream and in a plain body.
+        let filtered = http(
+            "200 OK",
+            "text/event-stream",
+            "data: {\"choices\": [{\"delta\": {\"content\": \"8. Create the test with\"}, \"finish_reason\": \"content_filter\"}]}\n\ndata: [DONE]\n\n",
+        );
+        let filtered_body = http("200 OK", "application/json", r#"{"choices": [{"message": {"content": "8. Create"}, "finish_reason": "content_filter"}]}"#);
+        for answer in [filtered, filtered_body] {
+            let (endpoint, count) = server(vec![answer, whole.clone()]).await;
+            let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+            assert_eq!((reply.text.as_str(), reply.finish.as_str(), requests(&count)), ("yes", "stop", 2));
+        }
+        let always = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"8.\"}, \"finish_reason\": \"content_filter\"}]}\n\ndata: [DONE]\n\n");
+        let (endpoint, _) = server(vec![always.clone(), always.clone(), always]).await;
+        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string();
+        assert!(error.contains("content filter") && error.contains("after 3 tries"), "a filter that stops each try fails the request, and no cut answer goes on: {error}");
         // One sign of the end is enough: servers differ in which one they send.
         let marker_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"a\"}}]}\n\ndata: [DONE]\n\n");
         let reason_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"b\"}, \"finish_reason\": \"length\"}]}\n\n");
