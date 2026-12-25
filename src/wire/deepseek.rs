@@ -84,7 +84,7 @@ mod tests {
             "a level never gets a lower word"
         );
         assert_eq!(effort(Wire::DeepSeek, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
-        let named = Model { reasoning_field: Some(ReasoningForm::Reasoning), ..Model::default() };
+        let named = Model { reasoning_field: Some(ReasoningForm::Reasoning.into()), ..Model::default() };
         let sent = body(&endpoint(Wire::DeepSeek), &named, None, &conversation());
         assert_eq!(sent["messages"][4], json!({"role": "assistant", "content": "It says hello.", "reasoning": "Done."}));
         assert_eq!(sent["messages"][5], json!({"role": "assistant", "content": "Yes.", "reasoning": "Sure."}), "a named field wins over the marked form");

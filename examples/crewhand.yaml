@@ -27,6 +27,7 @@ models:
     compaction: {headroom_tokens: 16384, summary_max_tokens: 4096}
     # keep sends the reasoning of earlier answers back. drop leaves it out of each request.
     reasoning_history: keep
+    # reasoning_field: [reasoning_content, reasoning]   # for a gateway whose backends read different fields
 
 # The main agent. Its model is the id of an entry of models above, or any model name of the server.
 agent:

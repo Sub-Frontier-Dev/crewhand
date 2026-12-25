@@ -256,7 +256,7 @@ fn check_endpoint(config: &Config) -> Result<()> {
     }
     for model in &config.models {
         let server = config.endpoint_for(&model.id);
-        crate::wire::check_reasoning_field(server.wire, model.reasoning_field).with_context(|| format!("model {} of the endpoint {}", model.id, server.name))?;
+        crate::wire::check_reasoning_field(server.wire, model.reasoning_field.as_ref()).with_context(|| format!("model {} of the endpoint {}", model.id, server.name))?;
     }
     Ok(())
 }

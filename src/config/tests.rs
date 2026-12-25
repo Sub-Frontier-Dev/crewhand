@@ -337,11 +337,36 @@ fn the_recorded_headers_are_names_of_http_each_named_once() {
 fn the_field_of_the_reasoning_is_one_that_a_server_reads() {
     let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n";
     let c = parse(&format!("{base}models: [{{id: m, reasoning_field: reasoning_content}}]\n")).unwrap();
-    assert_eq!(c.model("m").reasoning_field, Some(ReasoningForm::ReasoningContent));
+    assert_eq!(c.model("m").reasoning_field, Some(ReasoningForm::ReasoningContent.into()));
     let c = parse(&format!("{base}models: [{{id: m, reasoning_field: thinking}}]\n")).unwrap();
-    assert_eq!(c.model("m").reasoning_field, Some(ReasoningForm::Thinking));
+    assert_eq!(c.model("m").reasoning_field, Some(ReasoningForm::Thinking.into()));
     let error = format!("{:#}", parse(&format!("{base}models: [{{id: m, reasoning_field: thoughts}}]\n")).unwrap_err());
     assert!(error.contains("unknown variant `thoughts`") && error.contains("`reasoning_content`, `reasoning`, `reasoning_text`, `thinking`"), "{error}");
+}
+
+#[test]
+fn the_reasoning_can_go_back_in_a_list_of_fields_each_named_once_and_never_beside_thinking() {
+    let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n";
+    let model = |field: &str| parse(&format!("{base}models: [{{id: m, reasoning_field: {field}}}]\n"));
+    let both = model("[reasoning_content, reasoning]").unwrap();
+    assert_eq!(both.model("m").reasoning_field, Some(ReasoningFields::Several(vec![ReasoningForm::ReasoningContent, ReasoningForm::Reasoning])));
+    assert_eq!(model("[thinking]").unwrap().model("m").reasoning_field.map(|f| f.forms().to_vec()), Some(vec![ReasoningForm::Thinking]));
+    for (wrong, says) in [
+        ("[]", "an empty list"),
+        ("[reasoning, reasoning_content, reasoning]", "names reasoning twice"),
+        ("[thinking, reasoning_content]", "lists thinking with a field"),
+        ("[reasoning_content, thoughts]", "unknown variant `thoughts`"),
+        ("{reasoning: true}", "a form of the reasoning, or a list of forms"),
+    ] {
+        let error = format!("{:#}", model(wrong).unwrap_err());
+        assert!(error.contains(says), "{wrong}: {error}");
+    }
+    let written = |fields: ReasoningFields| serde_json::to_value(fields).unwrap();
+    assert_eq!(written(ReasoningForm::Reasoning.into()), serde_json::json!("reasoning"), "one form is written as one word");
+    assert_eq!(written(ReasoningFields::Several(vec![ReasoningForm::Reasoning])), serde_json::json!(["reasoning"]), "a list stays a list");
+    let mistral = "endpoint: {base_url: 'http://x/v1', wire: mistral}\nagent: {model: m}\nmodels: [{id: m, reasoning_field: [reasoning_content, reasoning]}]\n";
+    let error = format!("{:#}", parse(mistral).unwrap_err());
+    assert!(error.contains("takes reasoning only as thinking"), "{error}");
 }
 
 #[test]

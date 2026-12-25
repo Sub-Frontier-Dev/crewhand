@@ -90,8 +90,16 @@ What crewhand knows about each model. A model that is not listed gets a window o
 | `compaction.summary_max_tokens` | 8192 | The most tokens of a summary. |
 | `compaction.end_above_tokens` | none | At the end of a turn, a longer history is compacted at once, while the server still has its prompt cache. Set it for a turn that a long pause follows. |
 | `reasoning_history` | `keep` | `keep` sends the reasoning of earlier answers back. `drop` leaves it out. The session records it either way. |
-| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. Or `thinking`, for a server that sends and takes the reasoning as parts of type `thinking` in the content of a message. An endpoint with the wire format `mistral` takes only `thinking`. |
+| `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. Or `thinking`, for a server that sends and takes the reasoning as parts of type `thinking` in the content of a message. An endpoint with the wire format `mistral` takes only `thinking`. A list, such as `[reasoning_content, reasoning]`, sends the reasoning in each of its fields. See below. |
 | `endpoint` | the main endpoint | The `name` of one of `endpoints`. |
+
+### Reasoning in several fields
+
+A gateway can send the requests of one model to several backends, and two backends can read the reasoning of earlier answers from different fields. Then `reasoning_field: [reasoning_content, reasoning]` sends it in both, whatever field the answer came in. Use it only for such a server:
+
+- A server that reads both fields would count the reasoning twice. vLLM takes `reasoning` and reads `reasoning_content` only when `reasoning` is missing, so it counts it once. llama.cpp gives each field that it does not know to the chat template, so a template that reads both fields counts it twice.
+- A server that refuses a field that it does not know refuses the request.
+- A list can name each form once. `thinking` must stand alone, because the reasoning would else be in the content and in a field. The wire format `mistral` takes only `thinking`.
 
 Compaction starts at the smaller of 80% of the window, and the window minus the answer and the headroom. First it cuts long tool results. If that is not enough, a summary replaces the older messages.
 

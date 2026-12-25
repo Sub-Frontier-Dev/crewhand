@@ -134,8 +134,8 @@ mod tests {
         let calls = json!([{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]);
         let parts = json!({"role": "assistant", "content": [thinking("why"), {"type": "text", "text": "answer"}]});
         let field = json!({"role": "assistant", "content": "answer", "reasoning_content": "why"});
-        let as_parts = Model { reasoning_field: Some(ReasoningForm::Thinking), ..Model::default() };
-        let as_field = Model { reasoning_field: Some(ReasoningForm::ReasoningContent), ..Model::default() };
+        let as_parts = Model { reasoning_field: Some(ReasoningForm::Thinking.into()), ..Model::default() };
+        let as_field = Model { reasoning_field: Some(ReasoningForm::ReasoningContent.into()), ..Model::default() };
         assert_eq!(
             sent(&as_parts, &[answer("answer", Some(("why", ReasoningForm::ReasoningContent)), Vec::new())]),
             std::slice::from_ref(&parts),
@@ -232,7 +232,7 @@ mod tests {
         }
         let dropped = body(&mistral(), &Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() });
         assert_eq!(dropped["messages"][2], json!({"role": "assistant", "content": "c"}), "drop leaves the reasoning out");
-        let named = body(&mistral(), &Model { reasoning_field: Some(ReasoningForm::Thinking), ..Model::default() });
+        let named = body(&mistral(), &Model { reasoning_field: Some(ReasoningForm::Thinking.into()), ..Model::default() });
         assert_eq!(named["messages"], kept["messages"]);
         let effort = |level: &str, model: &Model| {
             let choice = Choice { model: "m".into(), effort: Some(level.into()) };
@@ -250,11 +250,13 @@ mod tests {
 
     #[test]
     fn mistral_refuses_a_reasoning_field_and_takes_thinking_parts() {
-        assert!(crate::wire::check_reasoning_field(Wire::Mistral, None).is_ok() && crate::wire::check_reasoning_field(Wire::Mistral, Some(ReasoningForm::Thinking)).is_ok());
+        assert!(
+            crate::wire::check_reasoning_field(Wire::Mistral, None).is_ok() && crate::wire::check_reasoning_field(Wire::Mistral, Some(&ReasoningForm::Thinking.into())).is_ok()
+        );
         for field in [ReasoningForm::ReasoningContent, ReasoningForm::Reasoning, ReasoningForm::ReasoningText] {
-            let error = crate::wire::check_reasoning_field(Wire::Mistral, Some(field)).unwrap_err().to_string();
+            let error = crate::wire::check_reasoning_field(Wire::Mistral, Some(&field.into())).unwrap_err().to_string();
             assert!(error.contains("reasoning_field") && error.contains("thinking"), "{error}");
-            assert!(crate::wire::check_reasoning_field(Wire::OpenAi, Some(field)).is_ok());
+            assert!(crate::wire::check_reasoning_field(Wire::OpenAi, Some(&field.into())).is_ok());
         }
         let error = crate::wire::check_send_store(Wire::Mistral, Some(true)).unwrap_err().to_string();
         assert!(error.contains("refuses the field store"), "{error}");
