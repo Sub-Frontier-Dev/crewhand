@@ -694,3 +694,38 @@ async fn a_server_that_counts_the_reasoning_turns_the_session_to_counted() {
     assert_eq!((summary.verdict, summary.counted_steps, summary.turns_to_not_counted), (crate::session::record::ReplayVerdict::Counted, 6, 0));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn affinity(config: &mut Config) {
+    config.endpoint.session_header = Some(crate::config::OneOrMany::Several(vec!["x-session-affinity".into(), "x-session-id".into()]));
+    config.endpoint.session_body_fields = vec!["prompt_cache_key".into()];
+}
+
+fn affinity_of_the_root(config: &mut Config) {
+    affinity(config);
+    config.endpoint.session_scope = crate::config::SessionScope::Root;
+}
+
+/// The session ids of the lead and of its helper, and the cache keys of their requests.
+async fn session_ids_sent(edit: fn(&mut Config)) -> (String, String, Vec<(bool, Value)>, Agent, PathBuf) {
+    let (mut agent, bodies, root) = scripted_agent_with(|_, _| (json!({"content": "done"}), "stop", 10), None, 10, edit).await;
+    agent.start_helper("start_researcher", &json!({"description": "find", "prompt": "Find it.", "name": "res-a"})).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), agent.notices.recv()).await.unwrap().unwrap();
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let names = std::fs::read_dir(root.join("sessions")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned());
+    let helper = names.filter(|name| *name != agent.session.id).collect::<Vec<_>>().pop().unwrap();
+    let keys = bodies.lock().unwrap().iter().map(|b| (is_helper(b), b["prompt_cache_key"].clone())).collect();
+    (agent.session.id.clone(), helper, keys, agent, root)
+}
+
+#[tokio::test]
+async fn a_helper_sends_the_session_id_of_the_lead_with_the_scope_root_and_its_own_without() {
+    let (lead, helper, keys, agent, root) = session_ids_sent(affinity_of_the_root).await;
+    assert_ne!(lead, helper);
+    assert_eq!(keys, [(true, json!(lead)), (false, json!(lead))], "the helper and the lead send the id of the lead");
+    let endpoint = agent.with_session(&agent.shared.config.endpoint);
+    assert_eq!((endpoint.headers["x-session-affinity"].as_str(), endpoint.headers["x-session-id"].as_str()), (lead.as_str(), lead.as_str()), "each header of the list");
+    std::fs::remove_dir_all(root).unwrap();
+    let (lead, helper, keys, _, root) = session_ids_sent(affinity).await;
+    assert_eq!(keys, [(true, json!(helper)), (false, json!(lead))], "own: each agent sends its own id");
+    std::fs::remove_dir_all(root).unwrap();
+}

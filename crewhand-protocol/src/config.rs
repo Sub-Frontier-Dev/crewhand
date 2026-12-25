@@ -75,9 +75,14 @@ pub struct Endpoint {
     /// Whether each request says `"store": false`, so that the server keeps no copy of the conversation.
     /// Off for a server that refuses a field that it does not know. Without it, the wire format decides.
     pub send_store: Option<bool>,
-    /// A header that gets the id of the session of each request, for servers that route by
-    /// session, so that the requests of one agent find its prompt cache.
-    pub session_header: Option<String>,
+    /// Headers that get the id of the session of each request, for servers that route by session,
+    /// so that the requests of one agent find its prompt cache. One name or a list.
+    pub session_header: Option<OneOrMany<String>>,
+    /// Fields of the request body that get the same id, for servers that read it there, such as a
+    /// cache key.
+    pub session_body_fields: Vec<String>,
+    /// Whose session id the requests of a helper carry.
+    pub session_scope: SessionScope,
     /// Headers of each answer that the session records beside the answer, such as the id that a
     /// gateway gives a request, so that a reader can find out what served it.
     pub record_headers: Vec<String>,
@@ -104,10 +109,24 @@ impl Default for Endpoint {
             extra_body: Map::new(),
             send_store: None,
             session_header: None,
+            session_body_fields: Vec::new(),
+            session_scope: SessionScope::default(),
             record_headers: Vec::new(),
             wire: Wire::default(),
         }
     }
+}
+
+/// Whose session id the requests of an agent carry in `session_header` and `session_body_fields`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionScope {
+    /// Each agent sends its own id.
+    #[default]
+    Own,
+    /// A helper sends the id of the session of the agent that started it, so that a router keeps
+    /// the whole worker together.
+    Root,
 }
 
 /// Retries of a request that failed in a way that can pass: no connection, 429 or 5xx.

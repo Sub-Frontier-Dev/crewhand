@@ -322,6 +322,39 @@ fn a_server_can_get_the_session_of_each_request_in_a_header() {
 }
 
 #[test]
+fn the_session_id_can_go_into_several_headers_and_body_fields() {
+    let c =
+        parse("endpoint: {base_url: 'http://x/v1', session_header: [x-session-affinity, X-Session-Id], session_body_fields: [prompt_cache_key, user]}\nagent: {model: coder}\n")
+            .unwrap();
+    assert_eq!(c.endpoint.session_scope, SessionScope::Own, "the default");
+    let sent = with_session(&c.endpoint, "session-1");
+    assert_eq!((sent.headers["x-session-affinity"].as_str(), sent.headers["X-Session-Id"].as_str()), ("session-1", "session-1"));
+    assert_eq!((&sent.extra_body["prompt_cache_key"], &sent.extra_body["user"]), (&json!("session-1"), &json!("session-1")));
+    let root = parse("endpoint: {base_url: 'http://x/v1', session_header: x-s, session_scope: root}\nagent: {model: coder}\n").unwrap();
+    assert_eq!((root.endpoint.session_scope, root.endpoint.session_header.as_ref().map(|h| h.as_slice().to_vec())), (SessionScope::Root, Some(vec!["x-s".to_string()])));
+    let base = "agent: {model: coder}\nendpoint: {base_url: 'http://x/v1', ";
+    for (wrong, says) in [
+        ("session_header: []", "endpoint.session_header is an empty list"),
+        ("session_header: [x-a, X-A]", "names the header \"X-A\" twice"),
+        ("session_header: ['a b']", "does not allow"),
+        ("session_body_fields: [messages]", "messages is a field that the request body already uses"),
+        ("session_body_fields: [max_completion_tokens]", "already uses"),
+        ("session_body_fields: [tool_choice]", "already uses"),
+        ("session_body_fields: [store]", "already uses"),
+        ("session_body_fields: [top_k], extra_body: {top_k: 20}", "top_k is a field that the request body already uses"),
+        ("session_body_fields: [budget], thinking_budget: {field: budget, by_effort: {high: 9}}", "already uses"),
+        ("session_body_fields: [user, user]", "user stands twice"),
+        ("session_body_fields: ['']", "an empty name"),
+        ("session_body_fields: [prompt_cache_key], wire: mistral, send_store: false", "refuses a field that it does not know"),
+        ("session_scope: lead", "unknown variant `lead`"),
+    ] {
+        let error = format!("{:#}", parse(&format!("{base}{wrong}}}\n")).unwrap_err());
+        assert!(error.contains(says), "{wrong}: {error}");
+    }
+    assert!(parse(&format!("{base}session_body_fields: [prompt_cache_key], wire: deepseek}}\n")).is_ok(), "a field that the body does not use");
+}
+
+#[test]
 fn the_recorded_headers_are_names_of_http_each_named_once() {
     let base = "agent: {model: coder}\nendpoint: {base_url: 'http://x/v1', record_headers: ";
     let c = parse(&format!("{base}[x-request-id, X-Upstream]}}\n")).unwrap();

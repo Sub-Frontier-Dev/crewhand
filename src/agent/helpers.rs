@@ -28,7 +28,9 @@ impl Agent {
         hidden.push("start_".into());
         let choice = role.choice(&self.choice);
         let profile = Profile { helper: true, choice, persona, hidden, skill_dirs: role.skill_dirs.clone() };
-        Ok(Agent::new(self.shared.clone(), profile, session, history))
+        let mut helper = Agent::new(self.shared.clone(), profile, session, history);
+        helper.started_by = Some(self.started_by.clone().unwrap_or_else(|| self.session.id.clone()));
+        Ok(helper)
     }
 
     pub(super) fn start_helper(&mut self, tool: &str, args: &Value) -> anyhow::Result<String> {
