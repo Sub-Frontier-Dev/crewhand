@@ -32,7 +32,8 @@ models:
     reasoning_history: keep
     # reasoning_field: [reasoning_content, reasoning]   # for a gateway whose backends read different fields
 
-# The main agent. Its model is the id of an entry of models above, or any model name of the server.
+# The main agent. Its model is the name of an entry of models above, or any model name of the server.
+# An entry without a name has its id as its name.
 agent:
   model: coder
   effort: high                  # the thinking level, one of the keys of efforts above

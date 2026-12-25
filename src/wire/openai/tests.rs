@@ -63,7 +63,9 @@ fn tool(id: &str, text: &str) -> Message {
 }
 
 fn body_of(endpoint: &Endpoint, model: &Model, choice: &Choice, messages: &[Message], tools: &[Value], max_tokens: Option<u64>) -> Value {
-    Request { endpoint, model, choice, messages, tools, max_tokens }.body()
+    // As `Config::model` gives it: an entry without a name of its own has the name of the choice as its id.
+    let model = Model { id: choice.model.clone(), ..model.clone() };
+    Request { endpoint, model: &model, choice, messages, tools, max_tokens }.body()
 }
 
 fn sent(model: &Model, history: &[Message]) -> Vec<Value> {
@@ -315,15 +317,24 @@ fn an_answer_keeps_the_model_and_the_provider_that_the_server_names() {
 }
 
 #[test]
+fn a_request_names_the_model_of_the_server_and_not_the_entry() {
+    let entry = Model { id: "big".into(), name: Some("helper".into()), max_tokens: Some(16_000), ..Model::default() };
+    let choice = Choice { model: "helper".into(), effort: None };
+    let body = Request { endpoint: &Endpoint::default(), model: &entry, choice: &choice, messages: &[], tools: &[], max_tokens: None }.body();
+    assert_eq!((&body["model"], &body["max_completion_tokens"]), (&json!("big"), &json!(16_000)));
+}
+
+#[test]
 fn the_size_of_a_body_without_its_reasoning_is_that_of_the_body_that_sends_none() {
     use crate::wire::testing::{body, conversation, endpoint};
     let messages = conversation();
     let choice = Choice { model: "m".into(), effort: None };
     for wire in [Wire::OpenAi, Wire::Mistral, Wire::DeepSeek] {
         let server = endpoint(wire);
-        let request = Request { endpoint: &server, model: &Model::default(), choice: &choice, messages: &messages, tools: &[], max_tokens: None };
+        let model = Model { id: "m".into(), ..Model::default() };
+        let request = Request { endpoint: &server, model: &model, choice: &choice, messages: &messages, tools: &[], max_tokens: None };
         let sent = request.sent(&request.body());
-        let without = Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() };
+        let without = Model { reasoning_history: ReasoningHistory::Drop, ..model.clone() };
         let plain = body(&server, &without, None, &messages).to_string();
         assert!(!plain.contains("I read it."), "{wire:?}: {plain}");
         assert_eq!((sent.plain_bytes, sent.reasoning), (plain.len() as u64, true), "{wire:?}");

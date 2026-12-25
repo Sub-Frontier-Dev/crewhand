@@ -139,7 +139,7 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
         MaxTokensField::MaxTokens => (None, most),
     };
     let body = Body {
-        model: &request.choice.model,
+        model: &model.id,
         messages: request.messages.iter().map(|m| message(m, placement)).collect(),
         stream: true,
         stream_options: StreamOptions { include_usage: true },

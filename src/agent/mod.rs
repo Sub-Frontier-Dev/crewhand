@@ -436,8 +436,7 @@ impl Agent {
                     self.replay.new_model();
                 }
                 self.header = header;
-                let config =
-                    RequestConfig { provider: endpoint.name.clone(), model: self.choice.model.clone(), reasoning_effort: self.choice.effort.clone(), max_tokens: model.max_tokens };
+                let config = RequestConfig { provider: endpoint.name.clone(), model: model.id.clone(), reasoning_effort: self.choice.effort.clone(), max_tokens: model.max_tokens };
                 self.session.request_header(config, &self.tools, model.context_window);
             }
             let mut messages = vec![Message::System(self.system_prompt())];
