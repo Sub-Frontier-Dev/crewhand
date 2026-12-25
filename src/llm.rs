@@ -229,7 +229,7 @@ fn broken(why: crate::wire::Broken) -> Failure {
 }
 
 /// Reads the event stream of an answer into one reply. A stream that stays quiet for `idle`,
-/// breaks, sends an error or ends without an answer is a failure that can pass.
+/// breaks, sends an error, ends in the middle of the answer or ends without one is a failure that can pass.
 async fn read_stream(response: reqwest::Response, mut collector: Collector, idle: Duration) -> Result<Reply, Failure> {
     let mut stream = response.bytes_stream();
     let mut pending: Vec<u8> = Vec::new();
@@ -261,10 +261,33 @@ async fn read_stream(response: reqwest::Response, mut collector: Collector, idle
         }
     }
     let reply = collector.finish();
-    if reply.finish.is_empty() && reply.text.is_empty() && reply.calls.is_empty() && reply.reasoning.is_empty() {
-        return Err(Failure::Passing(anyhow!("the stream of the model server ended without an answer"), None));
+    match stream_end(done, &reply) {
+        StreamEnd::Whole => Ok(reply),
+        StreamEnd::Cut => Err(Failure::Passing(anyhow!("the stream of the model server ended before the end of the answer"), None)),
+        StreamEnd::Empty => Err(Failure::Passing(anyhow!("the stream of the model server ended without an answer"), None)),
     }
-    Ok(reply)
+}
+
+/// How the stream of an answer ended.
+#[derive(Debug, PartialEq)]
+enum StreamEnd {
+    Whole,
+    /// The connection closed in the middle of the answer.
+    Cut,
+    Empty,
+}
+
+/// A server ends an answer with a finish reason, with the end marker of the stream, or with both.
+/// A stream with neither was cut on the way: what it holds can stop in the middle of a text or of
+/// the arguments of a call, so it is no answer.
+fn stream_end(marked: bool, reply: &Reply) -> StreamEnd {
+    if reply.finish.is_empty() && reply.text.is_empty() && reply.calls.is_empty() && reply.reasoning.is_empty() {
+        StreamEnd::Empty
+    } else if !marked && reply.finish.is_empty() {
+        StreamEnd::Cut
+    } else {
+        StreamEnd::Whole
+    }
 }
 
 impl Unserved {
@@ -466,6 +489,30 @@ mod tests {
         let (endpoint, count) = server(vec![too_long, stream_ok]).await;
         assert!(crate::compact::is_overflow(&complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string()));
         assert_eq!(requests(&count), 1, "no second try of a request that is too long");
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_in_the_middle_of_an_answer_is_tried_again() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let whole = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"yes\"}, \"finish_reason\": \"stop\"}]}\n\ndata: [DONE]\n\n");
+        // The connection closed in a text, in the arguments of a call, and in the reasoning.
+        let cuts = [
+            r#"{"choices": [{"delta": {"content": "| b. Fields | `id`,"}}]}"#,
+            r#"{"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read", "arguments": "{\"file_path\": \"/ho"}}]}}]}"#,
+            r#"{"choices": [{"delta": {"reasoning_content": "Let me write the"}}]}"#,
+        ];
+        for cut in cuts {
+            let (endpoint, count) = server(vec![http("200 OK", "text/event-stream", &format!("data: {cut}\n\n")), whole.clone()]).await;
+            let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+            assert_eq!((reply.text.as_str(), reply.finish.as_str(), requests(&count)), ("yes", "stop", 2), "{cut}");
+        }
+        // One sign of the end is enough: servers differ in which one they send.
+        let marker_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"a\"}}]}\n\ndata: [DONE]\n\n");
+        let reason_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"b\"}, \"finish_reason\": \"length\"}]}\n\n");
+        for (answer, text) in [(marker_only, "a"), (reason_only, "b")] {
+            let (endpoint, count) = server(vec![answer, whole.clone()]).await;
+            assert_eq!((complete(&client, &endpoint, &json!({})).await.unwrap().text.as_str(), requests(&count)), (text, 1));
+        }
     }
 
     #[tokio::test]
