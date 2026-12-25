@@ -102,6 +102,8 @@ struct HelperHandle {
 pub(crate) struct Agent {
     shared: Arc<Shared>,
     helper: bool,
+    /// The session of the agent that started this helper, at the root of the worker.
+    started_by: Option<String>,
     choice: Choice,
     persona: String,
     skills: Vec<Skill>,
@@ -221,6 +223,7 @@ impl Agent {
             cwd: shared.cwd.clone(),
             shared,
             helper,
+            started_by: None,
             choice,
             persona,
             session,
@@ -262,6 +265,16 @@ impl Agent {
             progress.set_reasoning_replay(self.replay.summary());
         }
         Some(check)
+    }
+
+    /// The endpoint with the session id that the requests of this agent carry: its own, or with
+    /// `session_scope: root` that of the agent that started it.
+    fn with_session<'a>(&self, endpoint: &'a crate::config::Endpoint) -> std::borrow::Cow<'a, crate::config::Endpoint> {
+        let id = match (endpoint.session_scope, &self.started_by) {
+            (crate::config::SessionScope::Root, Some(root)) => root,
+            (crate::config::SessionScope::Own, _) | (crate::config::SessionScope::Root, None) => &self.session.id,
+        };
+        crate::config::with_session(endpoint, id)
     }
 
     pub(crate) fn set_last_prompt(&mut self, tokens: u64) {
@@ -336,7 +349,7 @@ impl Agent {
         let entry = self.shared.config.model(&self.choice.model);
         let policy = self.policy();
         let shared = self.shared.clone();
-        let endpoint = crate::config::with_session(shared.config.endpoint_for(&self.choice.model), &self.session.id);
+        let endpoint = self.with_session(shared.config.endpoint_for(&self.choice.model));
         let choice = self.choice.clone();
         let model = compact::Model { endpoint: &endpoint, client: &shared.client, choice: &choice, entry: &entry, policy, prompts: &shared.prompts, end_above };
         let spec = model.spec();
@@ -415,7 +428,7 @@ impl Agent {
         loop {
             self.compact(false).await?;
             let shared = self.shared.clone();
-            let endpoint = shared.config.endpoint_for(&self.choice.model);
+            let endpoint = self.with_session(shared.config.endpoint_for(&self.choice.model));
             let model = shared.config.model(&self.choice.model);
             let header = Some((self.choice.clone(), self.tools.len()));
             if header != self.header {
@@ -430,12 +443,12 @@ impl Agent {
             let mut messages = vec![Message::System(self.system_prompt())];
             messages.extend(self.history.iter().map(|h| h.message.clone()));
             let tools = self.request_tools();
-            let request = wire::Request { endpoint, model: &model, choice: &self.choice, messages: &messages, tools: &tools, max_tokens: None };
+            let request = wire::Request { endpoint: &endpoint, model: &model, choice: &self.choice, messages: &messages, tools: &tools, max_tokens: None };
             let body = request.body();
             let sent = request.sent(&body);
             drop(messages);
             self.sent_len = self.history.len();
-            match llm::complete(&shared.client, &crate::config::with_session(endpoint, &self.session.id), &body).await {
+            match llm::complete(&shared.client, &endpoint, &body).await {
                 Ok(reply) => {
                     llm::count(&mut self.usage, &reply.usage);
                     self.publish_usage();

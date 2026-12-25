@@ -69,6 +69,28 @@ pub(crate) fn check_reasoning_field(wire: Wire, reasoning_field: Option<&Reasoni
     Ok(())
 }
 
+/// Refuses a body field of `session_body_fields` that would replace a field of the body, that is
+/// named twice, or that the server of the family refuses as a field that it does not know.
+pub(crate) fn check_session_fields(endpoint: &Endpoint) -> Result<()> {
+    let fields = &endpoint.session_body_fields;
+    if let (openai::UnknownFields::Refused, Some(first)) = (family(endpoint.wire).unknown_fields, fields.first()) {
+        bail!("the server of the wire format {} refuses a field that it does not know, such as {first}. Remove session_body_fields", word(endpoint.wire));
+    }
+    let own = openai::own_fields(family(endpoint.wire));
+    for (n, field) in fields.iter().enumerate() {
+        if field.trim().is_empty() {
+            bail!("an empty name. Name a field of the request body");
+        }
+        if fields.iter().take(n).any(|earlier| earlier == field) {
+            bail!("{field} stands twice. Name each field once");
+        }
+        if own.contains(field) || endpoint.extra_body.contains_key(field) || endpoint.thinking_budget.as_ref().is_some_and(|t| &t.field == field) {
+            bail!("{field} is a field that the request body already uses. Name another field");
+        }
+    }
+    Ok(())
+}
+
 /// Refuses the field `store` for a family whose server refuses it.
 pub(crate) fn check_send_store(wire: Wire, send_store: Option<bool>) -> Result<()> {
     match (family(wire).store, send_store) {

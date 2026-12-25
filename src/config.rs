@@ -13,15 +13,22 @@ pub fn bearer(endpoint: &Endpoint) -> Option<String> {
     endpoint.api_key_env.as_deref().and_then(bearer_token)
 }
 
+/// The endpoint with the session id `id` in each header of `session_header` and each body field of
+/// `session_body_fields`. `Config::check` keeps the body fields apart from the fields of crewhand
+/// and of `extra_body`, so the id replaces nothing.
 pub fn with_session<'a>(endpoint: &'a Endpoint, id: &str) -> std::borrow::Cow<'a, Endpoint> {
-    match &endpoint.session_header {
-        Some(name) => {
-            let mut endpoint = endpoint.clone();
-            endpoint.headers.insert(name.clone(), id.to_string());
-            std::borrow::Cow::Owned(endpoint)
-        }
-        None => std::borrow::Cow::Borrowed(endpoint),
+    let headers = endpoint.session_header.as_ref().map_or(&[][..], OneOrMany::as_slice);
+    if headers.is_empty() && endpoint.session_body_fields.is_empty() {
+        return std::borrow::Cow::Borrowed(endpoint);
     }
+    let mut endpoint = endpoint.clone();
+    for name in headers {
+        endpoint.headers.insert(name.clone(), id.to_string());
+    }
+    for field in &endpoint.session_body_fields {
+        endpoint.extra_body.insert(field.clone(), Value::String(id.to_string()));
+    }
+    std::borrow::Cow::Owned(endpoint)
 }
 
 /// The transport of the server. `Config::check` refuses a server without one.
@@ -139,9 +146,9 @@ fn check_headers(place: &str, headers: &BTreeMap<String, String>) -> Result<()> 
     Ok(())
 }
 
-/// HTTP names are the same in any case, so two names that differ only in case would record one
+/// HTTP names are the same in any case, so two names that differ only in case would name one
 /// header twice.
-fn check_recorded_headers(place: &str, names: &[String]) -> Result<()> {
+fn check_header_names(place: &str, names: &[String]) -> Result<()> {
     for (n, name) in names.iter().enumerate() {
         if reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
             bail!("{place} names {name:?}, which HTTP does not allow as the name of a header");
@@ -337,10 +344,14 @@ fn check_server(field: &str, server: &Endpoint) -> Result<()> {
     }
     check_headers(&format!("{field}.headers"), &server.headers)?;
     crate::wire::check_send_store(server.wire, server.send_store).with_context(|| format!("{field}.send_store"))?;
-    if let Some(name) = &server.session_header {
-        check_headers(&format!("{field}.session_header"), &BTreeMap::from([(name.clone(), "session".to_string())]))?;
+    if let Some(names) = &server.session_header {
+        if names.as_slice().is_empty() {
+            bail!("{field}.session_header is an empty list. Name one header or more, or remove it");
+        }
+        check_header_names(&format!("{field}.session_header"), names.as_slice())?;
     }
-    check_recorded_headers(&format!("{field}.record_headers"), &server.record_headers)?;
+    crate::wire::check_session_fields(server).with_context(|| format!("{field}.session_body_fields"))?;
+    check_header_names(&format!("{field}.record_headers"), &server.record_headers)?;
     match &server.api_key_env {
         Some(name) => check_bearer(&format!("the server {field}"), name, &server.headers),
         None => Ok(()),

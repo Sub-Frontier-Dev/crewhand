@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Answer, Broken, Collector, Lenient, Message, ReasoningForm, Request, Usage, mistral};
-use crate::config::{MaxTokensField, Model, ReasoningHistory};
+use crate::config::{Choice, Endpoint, MaxTokensField, Model, ReasoningHistory};
 
 /// The parameters of a family of servers that speak this format. A setting of the endpoint or of
 /// the model wins over each of them.
@@ -27,6 +27,15 @@ pub(super) struct Family {
     pub(super) efforts: Option<&'static [(&'static str, &'static str)]>,
     /// The field of the output limit that the servers of the family read.
     pub(super) max_tokens_field: MaxTokensField,
+    pub(super) unknown_fields: UnknownFields,
+}
+
+/// What the server of a family does with a field of the body that it does not know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum UnknownFields {
+    /// The servers of the family take it, or most of them do.
+    Taken,
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,8 +55,13 @@ pub(super) enum Store {
 }
 
 /// The chat completions API itself.
-pub(super) const FAMILY: Family =
-    Family { history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent }, store: Store::Sent, efforts: None, max_tokens_field: MaxTokensField::MaxCompletionTokens };
+pub(super) const FAMILY: Family = Family {
+    history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
+    store: Store::Sent,
+    efforts: None,
+    max_tokens_field: MaxTokensField::MaxCompletionTokens,
+    unknown_fields: UnknownFields::Taken,
+};
 
 /// Where the reasoning of the earlier answers goes in a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +151,17 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
         more,
     };
     serde_json::to_value(body).expect("a body of strings, numbers and JSON values serializes")
+}
+
+/// The names of the fields that a body of `family` can hold, from a body with each of them.
+pub(super) fn own_fields(family: &Family) -> Vec<String> {
+    let endpoint = Endpoint { send_store: Some(true), ..Endpoint::default() };
+    let model = Model { max_tokens: Some(1), ..Model::default() };
+    let choice = Choice { model: String::new(), effort: Some("high".into()) };
+    let tools = [Value::Null];
+    let mut body = body(&Request { endpoint: &endpoint, model: &model, choice: &choice, messages: &[], tools: &tools, max_tokens: None }, family);
+    super::without_tool_calls(&mut body);
+    body.as_object().map(|fields| fields.keys().cloned().collect()).unwrap_or_default()
 }
 
 /// The word of `reasoning_effort` for a thinking level. The table of the model wins over that of

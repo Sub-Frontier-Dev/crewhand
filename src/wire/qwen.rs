@@ -14,7 +14,7 @@
 //! models. The servers that run the weights and the routers read it too.
 
 use super::ReasoningForm;
-use super::openai::{Family, History, Store};
+use super::openai::{Family, History, Store, UnknownFields};
 use crate::config::MaxTokensField;
 
 pub(super) const FAMILY: Family = Family {
@@ -22,6 +22,7 @@ pub(super) const FAMILY: Family = Family {
     store: Store::Sent,
     efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "xhigh"), ("max", "xhigh")]),
     max_tokens_field: MaxTokensField::MaxTokens,
+    unknown_fields: UnknownFields::Taken,
 };
 
 #[cfg(test)]

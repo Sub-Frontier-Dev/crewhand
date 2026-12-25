@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::openai::{Family, History, Store};
+use super::openai::{Family, History, Store, UnknownFields};
 use super::{Collector, Lenient, ReasoningForm};
 use crate::config::MaxTokensField;
 
@@ -27,6 +27,7 @@ pub(super) const FAMILY: Family = Family {
     store: Store::Refused,
     efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
     max_tokens_field: MaxTokensField::MaxCompletionTokens,
+    unknown_fields: UnknownFields::Refused,
 };
 
 /// A part of the content of a message, as a server sends it.
