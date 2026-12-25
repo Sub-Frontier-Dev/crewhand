@@ -262,7 +262,13 @@ async fn read_stream(response: reqwest::Response, mut collector: Collector, idle
     }
     let reply = collector.finish();
     match stream_end(done, &reply) {
-        StreamEnd::Whole => Ok(reply),
+        StreamEnd::Whole => {
+            if reply.finish.is_empty() {
+                // The marker alone does not prove a whole answer: a gateway can send it after its own server cut the answer.
+                eprintln!("crewhand: the stream of the model server ended with its end marker but without a finish reason. The answer can be incomplete.");
+            }
+            Ok(reply)
+        }
         StreamEnd::Cut => Err(Failure::Passing(anyhow!("the stream of the model server ended before the end of the answer"), None)),
         StreamEnd::Empty => Err(Failure::Passing(anyhow!("the stream of the model server ended without an answer"), None)),
     }
