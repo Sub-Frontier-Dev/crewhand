@@ -6,6 +6,7 @@
 mod ansi;
 pub mod bash;
 pub mod fs;
+pub mod grep;
 pub mod kind;
 pub mod mcp;
 pub mod output;

@@ -11,21 +11,17 @@ use serde_json::Value;
 const READ_LINES: usize = 2000;
 const LINE_CHARS: usize = 2000;
 const MOST_PATHS: usize = 200;
-const MOST_MATCHES: usize = 250;
 const READ_CHARS: usize = 100_000;
 const FILE_BYTES: u64 = 32 << 20;
 const WALK_FILES: usize = 200_000;
-/// The most bytes of one line in a grep result. Lines of plans and code are
-/// often longer than a few hundred characters, and a cut line can lead to a wrong conclusion.
-const GREP_LINE_BYTES: usize = 2000;
 
-fn head_bytes(text: &str, most: usize) -> &str {
+pub(super) fn head_bytes(text: &str, most: usize) -> &str {
     text.get(..text.floor_char_boundary(most)).unwrap_or(text)
 }
 
 /// The first FILE_BYTES of a regular file that the view shows, and whether the file is longer. A
 /// FIFO, a device or a folder is refused, because a read of it could block or never end.
-fn read_bounded(view: &View, path: &Path) -> Result<(Vec<u8>, bool)> {
+pub(super) fn read_bounded(view: &View, path: &Path) -> Result<(Vec<u8>, bool)> {
     use std::io::Read;
     let file = open_shown(view, path)?;
     let meta = file.metadata().with_context(|| format!("cannot read \"{}\"", path.display()))?;
@@ -377,7 +373,7 @@ pub fn edit(cwd: &Path, places: &Places, args: &Value) -> Result<String> {
 /// outside a repository. A folder that git ignores as a whole lists nothing in git, so all its files count:
 /// the model searches there on purpose. A file that the view hides is left out, also one that a link
 /// leads to. At most WALK_FILES; the flag says that the walk stopped there.
-fn files_below(root: &Path, view: &View) -> (Vec<PathBuf>, bool) {
+pub(super) fn files_below(root: &Path, view: &View) -> (Vec<PathBuf>, bool) {
     if let Some(listed) = crate::process::git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]) {
         let mut all: Vec<PathBuf> = listed.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| PathBuf::from(String::from_utf8_lossy(p).as_ref())).collect();
         if !all.is_empty() {
@@ -405,11 +401,11 @@ fn files_below(root: &Path, view: &View) -> (Vec<PathBuf>, bool) {
     (files, cut)
 }
 
-fn walk_note(cut: bool) -> String {
+pub(super) fn walk_note(cut: bool) -> String {
     if cut { format!("\n\n[cut: the search stopped after {WALK_FILES} files. Search a smaller folder with path.]") } else { String::new() }
 }
 
-fn base(cwd: &Path, args: &Value) -> PathBuf {
+pub(super) fn base(cwd: &Path, args: &Value) -> PathBuf {
     args["path"].as_str().map_or_else(|| cwd.to_path_buf(), |p| resolve(cwd, p))
 }
 
@@ -444,69 +440,6 @@ pub fn glob(cwd: &Path, view: &View, args: &Value) -> Result<String> {
     Ok(format!("{}{}", out.join("\n"), walk_note(walk_cut)))
 }
 
-pub fn grep(cwd: &Path, view: &View, args: &Value) -> Result<String> {
-    let pattern = args["pattern"].as_str().context("grep needs pattern")?;
-    let regex = regex::Regex::new(pattern).with_context(|| format!("not a valid regular expression: {pattern}"))?;
-    let root = base(cwd, args);
-    let include = match args["include"].as_str() {
-        Some(glob) => Some(globset::GlobBuilder::new(glob).build()?.compile_matcher()),
-        None => None,
-    };
-    let (files, walk_cut) = if root.is_file() { (vec![root.clone()], false) } else { files_below(&root, view) };
-    let shown_root = if root.is_file() { root.parent().unwrap_or(&root).to_path_buf() } else { root.clone() };
-    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-    let mut shown = 0;
-    let mut total = 0;
-    for file in files {
-        if let Some(m) = &include
-            && !m.is_match(file.file_name().unwrap_or_default())
-            && !m.is_match(file.strip_prefix(&shown_root).unwrap_or(&file))
-        {
-            continue;
-        }
-        // A named file that cannot be read says why. A file of a walk that cannot is left out.
-        let (bytes, _) = match read_bounded(view, &file) {
-            Ok(read) => read,
-            Err(e) if root.is_file() => return Err(e),
-            Err(_) => continue,
-        };
-        if bytes.iter().take(8000).any(|b| *b == 0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        for (n, line) in text.lines().enumerate() {
-            if regex.is_match(line) {
-                total += 1;
-                if shown < MOST_MATCHES {
-                    shown += 1;
-                    let mut text = head_bytes(line, GREP_LINE_BYTES).to_string();
-                    if text.len() < line.len() {
-                        text.push_str(" (line truncated)");
-                    }
-                    let name = file.strip_prefix(&shown_root).unwrap_or(&file).display().to_string();
-                    match groups.last_mut() {
-                        Some((last, lines)) if *last == name => lines.push(format!("{}: {text}", n + 1)),
-                        _ => groups.push((name, vec![format!("{}: {text}", n + 1)])),
-                    }
-                }
-            }
-        }
-    }
-    if total == 0 {
-        return Ok(format!("No matches found{}", walk_note(walk_cut)));
-    }
-    let body: Vec<String> = groups.into_iter().map(|(name, lines)| format!("{name}\n{}", lines.join("\n"))).collect();
-    let noun = if total == 1 { "match" } else { "matches" };
-    if total > shown {
-        return Ok(format!(
-            "{total} {noun}, the first {shown} shown:\n\n{}\n\n[cut: narrow the pattern, the path or include to see the others.]{}",
-            body.join("\n\n"),
-            walk_note(walk_cut)
-        ));
-    }
-    Ok(format!("{total} {noun}:\n\n{}{}", body.join("\n\n"), walk_note(walk_cut)))
-}
-
 fn image_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -539,6 +472,7 @@ pub fn read_image(cwd: &Path, view: &View, args: &Value) -> Result<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::grep::grep;
     use serde_json::json;
 
     fn folder() -> PathBuf {
