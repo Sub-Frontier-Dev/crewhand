@@ -14,6 +14,7 @@ endpoint:
   # extra_body: {top_k: 20}     # fields that go into each request as they are
   # send_store: false          # for a server that refuses the field "store"
   # wire: openai               # the family of the server: openai, mistral, deepseek, qwen or glm
+  # record_headers: [x-request-id]   # headers of each answer that the session records with it
 
 # What crewhand should know about a model. The id is the model name that your server knows.
 models:

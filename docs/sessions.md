@@ -22,7 +22,7 @@ The crate `crewhand-protocol` of this repository holds each record kind as a typ
 | `step/start`, `step/end` | `turn`, `step` |
 | `request/header` | the settings of the requests (`provider`, `model`, `reasoningEffort`, `maxTokens`) and the tool schemas, when they change |
 | `request/context` | `provider`, `model`, `contextWindow` |
-| `assistant/message` | the parts of an answer (`reasoning`, `text`, `tool-call`), the field of the reasoning, the finish reason, the token usage, and the names of the model and the provider that served it (`servedModel`, `servedProvider`) |
+| `assistant/message` | the parts of an answer (`reasoning`, `text`, `tool-call`), the field of the reasoning, the finish reason, the token usage, the names of the model and the provider that served it (`servedModel`, `servedProvider`), and the headers that `endpoint.record_headers` names (`servedHeaders`) |
 | `tool/call` | `callId`, `name`, and the arguments as the model wrote them |
 | `tool/result` | `toolCallId`, `isError` and the text of the result. `arguments` holds the arguments that the call ran with, if they differ from those of `tool/call`, for example after a correction by a hook or of a wrong name of a parameter. |
 | `compaction/start`, `compaction/end` | a compaction and whether it failed |
@@ -41,6 +41,8 @@ The `usage` of an `assistant/message` and of a `compaction/summary` is `{"inputT
 ## The model that answered
 
 `request/header` and `request/context` hold the model of the config. `servedModel` of an `assistant/message` is the `model` field of the answer, the name that the server gives the model that answered. It is often the full name of an alias, such as a name with a date. `servedProvider` is the `provider` field of the answer. A router, such as OpenRouter, names there the provider that it chose for the request. If the answer names no model or no provider, the record leaves out its field. A different name in `servedModel` is no fault: it is the same model under its full name, or the model that a router chose.
+
+`servedHeaders` holds the headers of the answer that `endpoint.record_headers` names, as `{NAME: VALUE}` under the names of the config. A gateway can name there the request or the server behind it. Several values of one header are joined with `, `, and a value is cut after 512 bytes. A header that the answer did not have is not in the map, and without any such header the record leaves out the field. crewhand reads the head of the answer, not the trailers after a stream. So a header that a server sends only as a trailer is not recorded.
 
 ## Continuing a session
 

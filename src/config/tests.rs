@@ -322,6 +322,18 @@ fn a_server_can_get_the_session_of_each_request_in_a_header() {
 }
 
 #[test]
+fn the_recorded_headers_are_names_of_http_each_named_once() {
+    let base = "agent: {model: coder}\nendpoint: {base_url: 'http://x/v1', record_headers: ";
+    let c = parse(&format!("{base}[x-request-id, X-Upstream]}}\n")).unwrap();
+    assert_eq!(c.endpoint.record_headers, ["x-request-id", "X-Upstream"]);
+    assert!(parse("endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n").unwrap().endpoint.record_headers.is_empty(), "the default records none");
+    for (wrong, says) in [("['a b']", "does not allow"), ("['']", "does not allow"), ("[x-id, X-ID]", "twice")] {
+        let error = format!("{:#}", parse(&format!("{base}{wrong}}}\n")).unwrap_err());
+        assert!(error.contains("endpoint.record_headers") && error.contains(says), "{wrong}: {error}");
+    }
+}
+
+#[test]
 fn the_field_of_the_reasoning_is_one_that_a_server_reads() {
     let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n";
     let c = parse(&format!("{base}models: [{{id: m, reasoning_field: reasoning_content}}]\n")).unwrap();

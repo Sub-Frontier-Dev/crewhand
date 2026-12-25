@@ -169,6 +169,7 @@ impl Session {
             reasoning_field: reply.reasoning_form,
             served_model: reply.served.model.clone(),
             served_provider: reply.served.provider.clone(),
+            served_headers: reply.served.headers.clone(),
         })))
     }
 
@@ -443,16 +444,21 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crewhand-served-{}", uuid::Uuid::new_v4().simple()));
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let answer = Answer { text: "ok".into(), ..Answer::default() };
-        let served = |model: Option<&str>, provider: Option<&str>| Served { model: model.map(str::to_string), provider: provider.map(str::to_string) };
-        for named in [served(Some("deepseek/deepseek-chat"), Some("DeepInfra")), served(Some("gpt-4o-mini-2024-07-18"), None), served(None, None)] {
+        let served = |model: Option<&str>, provider: Option<&str>, headers: &[(&str, &str)]| Served {
+            model: model.map(str::to_string),
+            provider: provider.map(str::to_string),
+            headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
+        };
+        let gateway = [("X-Request-Id", "req-7"), ("x-upstream", "b2")];
+        for named in [served(Some("deepseek/deepseek-chat"), Some("DeepInfra"), &gateway), served(Some("gpt-4o-mini-2024-07-18"), None, &[]), served(None, None, &[])] {
             s.assistant(1, 1, &answer, &Reply { served: named, ..Default::default() });
         }
         let text = read_text(&root.join(&s.id).join(FILE)).unwrap();
         let records: Vec<Value> = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["type"] == "assistant/message").map(|r| r["data"].clone()).collect();
-        let names = |r: &Value| (r.get("servedModel").cloned(), r.get("servedProvider").cloned());
-        assert_eq!(names(&records[0]), (Some(json!("deepseek/deepseek-chat")), Some(json!("DeepInfra"))));
-        assert_eq!(names(&records[1]), (Some(json!("gpt-4o-mini-2024-07-18")), None), "a server that names no provider");
-        assert_eq!(names(&records[2]), (None, None), "no name, no field");
+        let names = |r: &Value| (r.get("servedModel").cloned(), r.get("servedProvider").cloned(), r.get("servedHeaders").cloned());
+        assert_eq!(names(&records[0]), (Some(json!("deepseek/deepseek-chat")), Some(json!("DeepInfra")), Some(json!({"X-Request-Id": "req-7", "x-upstream": "b2"}))));
+        assert_eq!(names(&records[1]), (Some(json!("gpt-4o-mini-2024-07-18")), None, None), "a server that names no provider");
+        assert_eq!(names(&records[2]), (None, None, None), "no name, no field");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -78,6 +78,9 @@ pub struct Endpoint {
     /// A header that gets the id of the session of each request, for servers that route by
     /// session, so that the requests of one agent find its prompt cache.
     pub session_header: Option<String>,
+    /// Headers of each answer that the session records beside the answer, such as the id that a
+    /// gateway gives a request, so that a reader can find out what served it.
+    pub record_headers: Vec<String>,
     /// The family of the server, which decides the form of each request body and answer. It is a
     /// setting of the endpoint, because the server software, not the model, decides the form.
     pub wire: Wire,
@@ -101,6 +104,7 @@ impl Default for Endpoint {
             extra_body: Map::new(),
             send_store: None,
             session_header: None,
+            record_headers: Vec::new(),
             wire: Wire::default(),
         }
     }
