@@ -49,7 +49,7 @@ fn family(wire: Wire) -> &'static openai::Family {
 /// Refuses a form for the reasoning of earlier answers that the server of this family refuses, and
 /// a list of forms that would send one reasoning twice in one place or in the content and a field.
 pub(crate) fn check_reasoning_field(wire: Wire, reasoning_field: Option<&ReasoningFields>) -> Result<()> {
-    let forms = reasoning_field.map_or(&[][..], ReasoningFields::forms);
+    let forms = reasoning_field.map_or(&[][..], ReasoningFields::as_slice);
     if reasoning_field.is_some() && forms.is_empty() {
         bail!("reasoning_field is an empty list. Name one form or more, or remove it");
     }

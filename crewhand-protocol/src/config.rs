@@ -185,58 +185,62 @@ impl Default for Model {
 }
 
 /// The forms of `reasoning_field`: one word, or a list of words for a gateway whose backends read
-/// different fields. It is written in the shape that it was read in.
+/// different fields.
+pub type ReasoningFields = OneOrMany<ReasoningForm>;
+
+/// A setting that takes one value or a list of values. It is written in the shape that it was read
+/// in, so an old config that gives one value stays as it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReasoningFields {
-    One(ReasoningForm),
-    Several(Vec<ReasoningForm>),
+pub enum OneOrMany<T> {
+    One(T),
+    Several(Vec<T>),
 }
 
-impl ReasoningFields {
-    pub fn forms(&self) -> &[ReasoningForm] {
+impl<T> OneOrMany<T> {
+    pub fn as_slice(&self) -> &[T] {
         match self {
-            ReasoningFields::One(form) => std::slice::from_ref(form),
-            ReasoningFields::Several(forms) => forms,
+            OneOrMany::One(value) => std::slice::from_ref(value),
+            OneOrMany::Several(values) => values,
         }
     }
 }
 
-impl From<ReasoningForm> for ReasoningFields {
-    fn from(form: ReasoningForm) -> ReasoningFields {
-        ReasoningFields::One(form)
+impl<T> From<T> for OneOrMany<T> {
+    fn from(value: T) -> OneOrMany<T> {
+        OneOrMany::One(value)
     }
 }
 
-impl Serialize for ReasoningFields {
+impl<T: Serialize> Serialize for OneOrMany<T> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            ReasoningFields::One(form) => form.serialize(serializer),
-            ReasoningFields::Several(forms) => forms.serialize(serializer),
+            OneOrMany::One(value) => value.serialize(serializer),
+            OneOrMany::Several(values) => values.serialize(serializer),
         }
     }
 }
 
-/// By hand, so that a wrong word gets the error of `ReasoningForm`, which lists the valid words.
-impl<'de> Deserialize<'de> for ReasoningFields {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReasoningFields, D::Error> {
-        struct Fields;
-        impl<'de> serde::de::Visitor<'de> for Fields {
-            type Value = ReasoningFields;
+/// By hand, so that a wrong word gets the error of `T`, such as the list of valid words of an enum.
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for OneOrMany<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<OneOrMany<T>, D::Error> {
+        struct Values<T>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::de::DeserializeOwned> serde::de::Visitor<'de> for Values<T> {
+            type Value = OneOrMany<T>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a form of the reasoning, or a list of forms")
+                f.write_str("one value or a list of values")
             }
-            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<ReasoningFields, E> {
-                ReasoningForm::deserialize(serde::de::value::StrDeserializer::<E>::new(word)).map(ReasoningFields::One)
+            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<OneOrMany<T>, E> {
+                T::deserialize(serde::de::value::StrDeserializer::<E>::new(word)).map(OneOrMany::One)
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ReasoningFields, A::Error> {
-                let mut forms = Vec::new();
-                while let Some(form) = seq.next_element::<ReasoningForm>()? {
-                    forms.push(form);
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<OneOrMany<T>, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element::<T>()? {
+                    values.push(value);
                 }
-                Ok(ReasoningFields::Several(forms))
+                Ok(OneOrMany::Several(values))
             }
         }
-        deserializer.deserialize_any(Fields)
+        deserializer.deserialize_any(Values(std::marker::PhantomData))
     }
 }
 

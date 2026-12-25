@@ -66,7 +66,7 @@ impl Placement<'_> {
     fn of<'a>(family: &'a Family, model: &'a Model) -> Placement<'a> {
         match (model.reasoning_history, &model.reasoning_field, &family.history) {
             (ReasoningHistory::Drop, _, _) => Placement::Nowhere,
-            (ReasoningHistory::Keep, Some(fields), _) => Placement::In(fields.forms()),
+            (ReasoningHistory::Keep, Some(fields), _) => Placement::In(fields.as_slice()),
             (ReasoningHistory::Keep, None, History::Only(form)) => Placement::In(std::slice::from_ref(form)),
             (ReasoningHistory::Keep, None, History::AsMarked { unmarked }) => Placement::AsMarked { unmarked: *unmarked },
         }
