@@ -39,7 +39,8 @@ pub(super) fn conversation() -> Vec<Message> {
 /// The body for `messages` to `endpoint`, with the thinking level `effort`.
 pub(super) fn body(endpoint: &Endpoint, model: &Model, effort: Option<&str>, messages: &[Message]) -> Value {
     let choice = Choice { model: "m".into(), effort: effort.map(str::to_string) };
-    Request { endpoint, model, choice: &choice, messages, tools: &[], max_tokens: None }.body()
+    let model = Model { id: "m".into(), ..model.clone() };
+    Request { endpoint, model: &model, choice: &choice, messages, tools: &[], max_tokens: None }.body()
 }
 
 pub(super) fn endpoint(wire: Wire) -> Endpoint {

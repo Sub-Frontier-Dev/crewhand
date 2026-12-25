@@ -166,7 +166,11 @@ pub struct ThinkingBudget {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Model {
+    /// The model name that the server knows.
     pub id: String,
+    /// The name that an agent or a helper role uses for this entry. Without it, the `id`. Two
+    /// entries with one `id` and two names give two uses of one model, each with its own limits.
+    pub name: Option<String>,
     pub context_window: u64,
     pub max_tokens: Option<u64>,
     /// Thinking level to the `reasoning_effort` word that the server knows. A level without a
@@ -186,10 +190,18 @@ pub struct Model {
     pub endpoint: String,
 }
 
+impl Model {
+    /// The name that finds this entry.
+    pub fn key(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+}
+
 impl Default for Model {
     fn default() -> Model {
         Model {
             id: String::new(),
+            name: None,
             context_window: DEFAULT_CONTEXT_WINDOW,
             max_tokens: None,
             efforts: None,
@@ -715,12 +727,14 @@ impl Config {
         endpoints.chain(self.mcp.iter().filter_map(|m| m.bearer_env.clone())).filter(|name| !name.is_empty()).collect()
     }
 
-    pub fn model(&self, id: &str) -> Model {
-        self.models.iter().find(|m| m.id == id).cloned().unwrap_or(Model { id: id.into(), ..Model::default() })
+    /// The entry that an agent means with `name`. A name that no entry has is the id of a model
+    /// of the server, with the defaults.
+    pub fn model(&self, name: &str) -> Model {
+        self.models.iter().find(|m| m.key() == name).cloned().unwrap_or(Model { id: name.into(), ..Model::default() })
     }
 
-    pub fn endpoint_for(&self, id: &str) -> &Endpoint {
-        let name = self.models.iter().find(|m| m.id == id).map_or("", |m| m.endpoint.as_str());
+    pub fn endpoint_for(&self, model: &str) -> &Endpoint {
+        let name = self.models.iter().find(|m| m.key() == model).map_or("", |m| m.endpoint.as_str());
         self.endpoints.iter().find(|e| !name.is_empty() && e.name == name).unwrap_or(&self.endpoint)
     }
 

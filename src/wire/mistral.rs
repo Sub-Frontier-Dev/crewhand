@@ -182,7 +182,7 @@ mod tests {
             answer("Yes.", None, Vec::new()),
         ];
         let table = [("low", "low"), ("high", "high"), ("max", "max")].map(|(level, word)| (level.to_string(), Some(word.to_string())));
-        let model = Model { max_tokens: Some(100), efforts: Some(table.into_iter().collect()), ..Model::default() };
+        let model = Model { id: "magistral".into(), max_tokens: Some(100), efforts: Some(table.into_iter().collect()), ..Model::default() };
         let tools = [json!({"type": "function", "function": {"name": "read"}})];
         let choice = Choice { model: "magistral".into(), effort: Some("max".into()) };
         let body = Request { endpoint: &mistral(), model: &model, choice: &choice, messages: &history, tools: &tools, max_tokens: None }.body();

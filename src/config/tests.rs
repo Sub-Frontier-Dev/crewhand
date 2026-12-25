@@ -285,6 +285,26 @@ fn a_hook_or_tool_that_could_never_run_is_refused() {
 }
 
 #[test]
+fn two_entries_of_one_model_have_their_own_names_and_limits() {
+    let base = "endpoint: {name: main, base_url: 'http://main/v1'}\nagent: {model: lead}\nendpoints:\n  - {name: other, base_url: 'http://other/v1'}\n";
+    let c = parse(&format!(
+        "{base}models:\n  - {{name: lead, id: big, max_tokens: 128000}}\n  - {{name: helper, id: big, max_tokens: 16000, context_window: 1000, endpoint: other}}\n  - {{id: plain, max_tokens: 5}}\n"
+    ))
+    .unwrap();
+    let found = |name: &str| (c.model(name).id, c.model(name).max_tokens, c.model(name).context_window, c.endpoint_for(name).name.clone());
+    assert_eq!(found("lead"), ("big".to_string(), Some(128_000), crate::config::DEFAULT_CONTEXT_WINDOW, "main".to_string()));
+    assert_eq!(found("helper"), ("big".to_string(), Some(16_000), 1000, "other".to_string()));
+    assert_eq!(found("plain"), ("plain".to_string(), Some(5), crate::config::DEFAULT_CONTEXT_WINDOW, "main".to_string()), "an entry without a name is found by its id");
+    assert_eq!(found("big"), ("big".to_string(), None, crate::config::DEFAULT_CONTEXT_WINDOW, "main".to_string()), "the id of a named entry is a name that no entry has");
+    for (wrong, twice) in
+        [("models: [{id: big}, {id: big, max_tokens: 5}]", "big"), ("models: [{name: a, id: big}, {name: a, id: small}]", "a"), ("models: [{id: a}, {name: a, id: big}]", "a")]
+    {
+        let error = parse(&format!("{base}{wrong}\n")).unwrap_err().to_string();
+        assert!(error.contains(&format!("two entries of models have the name {twice}")), "{wrong}: {error}");
+    }
+}
+
+#[test]
 fn a_model_can_name_its_own_endpoint() {
     let base = "endpoint: {name: main, base_url: 'http://main/v1'}\nagent: {model: lead}\n";
     let c = parse(&format!(

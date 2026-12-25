@@ -98,6 +98,7 @@ What crewhand knows about each model. A model that is not listed gets a window o
 | Field | Default | Meaning |
 |---|---|---|
 | `id` | | The model name that the server knows. |
+| `name` | the `id` | The name of this entry. An agent or a helper role names its model by it. Two entries with one `id` and two names use one model of the server in two ways, each with its own window, limits and endpoint. No two entries have the same name. |
 | `context_window` | 131072 | The size of the context in tokens. Compaction and the context note use it. |
 | `max_tokens` | none | The most tokens of one answer. |
 | `max_tokens_field` | the wire format decides | The request field of `max_tokens`: `max_tokens` or `max_completion_tokens`. Set it for a server that reads another field than the wire format sends. A server ignores the field that it does not read, and the limit then has no effect. |
@@ -124,7 +125,7 @@ Compaction starts at the smaller of 80% of the window, and the window minus the 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `model` | (required) | The model of the main agent. `crewhand run --model` replaces it. |
+| `model` | (required) | The model of the main agent: the name of an entry of `models`, or a model name of the server that has no entry. `crewhand run --model` replaces it. |
 | `effort` | none | The thinking level. `crewhand run --effort` replaces it. |
 | `persona` | empty | Text at the start of the system prompt. |
 | `skill_dirs` | none | More skill folders for this agent. |

@@ -261,9 +261,12 @@ fn check_endpoint(config: &Config) -> Result<()> {
             bail!("model {} names the endpoint {}, which endpoints does not hold", model.id, model.endpoint);
         }
     }
+    if let Some(name) = first_twice(config.models.iter().map(Model::key)) {
+        bail!("two entries of models have the name {name}. Give each entry of one model a name of its own");
+    }
     for model in &config.models {
-        let server = config.endpoint_for(&model.id);
-        crate::wire::check_reasoning_field(server.wire, model.reasoning_field.as_ref()).with_context(|| format!("model {} of the endpoint {}", model.id, server.name))?;
+        let server = config.endpoint_for(model.key());
+        crate::wire::check_reasoning_field(server.wire, model.reasoning_field.as_ref()).with_context(|| format!("model {} of the endpoint {}", model.key(), server.name))?;
     }
     Ok(())
 }
