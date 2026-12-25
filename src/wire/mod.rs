@@ -218,6 +218,11 @@ impl Reply {
     pub(crate) fn cut_at_limit(&self) -> bool {
         self.finish == "length"
     }
+
+    /// The server stopped the answer because its filter judged the content, not because the model ended it.
+    pub(crate) fn stopped_by_filter(&self) -> bool {
+        self.finish == "content_filter"
+    }
 }
 
 /// What a request asks, before a format puts it into a body.
