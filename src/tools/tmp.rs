@@ -101,7 +101,8 @@ impl TmpView {
             Builtin::Read => (&["file_path", "paths"], false),
             Builtin::ReadImage => (&["file_path"], false),
             Builtin::Write | Builtin::Edit => (&["file_path"], true),
-            Builtin::Glob | Builtin::Grep => (&["path"], false),
+            Builtin::Glob => (&["path"], false),
+            Builtin::Grep => (&["path", "paths"], false),
             Builtin::Bash => (&["workdir"], false),
             Builtin::JobOutput
             | Builtin::JobKill
@@ -306,6 +307,7 @@ mod tests {
             ("read", json!({"file_path": "/tmp/c"}), json!({"file_path": "/c/workers/tmp/coder-x.1/c"})),
             ("read", json!({"paths": ["/tmp/a"]}), json!({"paths": ["/c/workers/tmp/coder-x.1/a"]})),
             ("grep", json!({"pattern": "x"}), json!({"pattern": "x"})),
+            ("grep", json!({"pattern": "x", "paths": ["/tmp/a", "src"]}), json!({"pattern": "x", "paths": ["/c/workers/tmp/coder-x.1/a", "src"]})),
             ("glob", json!({"pattern": "*.rs"}), json!({"pattern": "*.rs"})),
             ("bash", json!({"command": "ls"}), json!({"command": "ls"})),
         ] {

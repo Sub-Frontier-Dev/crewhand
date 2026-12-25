@@ -405,7 +405,7 @@ pub(super) fn walk_note(cut: bool) -> String {
     if cut { format!("\n\n[cut: the search stopped after {WALK_FILES} files. Search a smaller folder with path.]") } else { String::new() }
 }
 
-pub(super) fn base(cwd: &Path, args: &Value) -> PathBuf {
+fn base(cwd: &Path, args: &Value) -> PathBuf {
     args["path"].as_str().map_or_else(|| cwd.to_path_buf(), |p| resolve(cwd, p))
 }
 
