@@ -370,6 +370,16 @@ fn the_reasoning_can_go_back_in_a_list_of_fields_each_named_once_and_never_besid
 }
 
 #[test]
+fn a_model_can_name_the_field_of_its_output_limit() {
+    let base = "endpoint: {base_url: 'http://x/v1', wire: deepseek}\nagent: {model: m}\n";
+    let c = parse(&format!("{base}models: [{{id: m, max_tokens: 900, max_tokens_field: max_completion_tokens}}]\n")).unwrap();
+    assert_eq!(c.model("m").max_tokens_field, Some(MaxTokensField::MaxCompletionTokens));
+    assert_eq!(parse(&format!("{base}models: [{{id: m}}]\n")).unwrap().model("m").max_tokens_field, None, "the wire format decides");
+    let error = format!("{:#}", parse(&format!("{base}models: [{{id: m, max_tokens_field: max_output_tokens}}]\n")).unwrap_err());
+    assert!(error.contains("unknown variant `max_output_tokens`") && error.contains("`max_tokens` or `max_completion_tokens`"), "{error}");
+}
+
+#[test]
 fn an_endpoint_names_its_wire_format() {
     let c = parse("endpoint: {base_url: 'http://x/v1'}\nagent: {model: m}\n").unwrap();
     assert_eq!(c.endpoint.wire, Wire::OpenAi, "the default");

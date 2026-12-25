@@ -10,11 +10,15 @@
 //!
 //! `reasoning_effort` takes only low, high and max, and the server refuses medium, xhigh and none
 //! with 422. So the level medium sends low, and xhigh sends max.
+//!
+//! The output limit goes in `max_completion_tokens`, which the server takes, although it refuses
+//! fields that it does not know.
 
 use serde::{Deserialize, Serialize};
 
 use super::openai::{Family, History, Store};
 use super::{Collector, Lenient, ReasoningForm};
+use crate::config::MaxTokensField;
 
 /// The reasoning of each earlier answer goes back as thinking parts, whatever form its server
 /// used, and no request says `store`.
@@ -22,6 +26,7 @@ pub(super) const FAMILY: Family = Family {
     history: History::Only(ReasoningForm::Thinking),
     store: Store::Refused,
     efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+    max_tokens_field: MaxTokensField::MaxCompletionTokens,
 };
 
 /// A part of the content of a message, as a server sends it.

@@ -11,14 +11,19 @@
 //! level medium sends low, and xhigh sends max. Two gateways refuse a number in place of a word. The reasoning of an earlier answer goes back
 //! in the field that the answer came in, and in `reasoning_content` when it marked none: this
 //! fallback rests on the configs that run these models, not on a refusal of the server.
+//!
+//! The output limit goes in `max_tokens`: the own API of DeepSeek reads only that field and ignores
+//! `max_completion_tokens`. The servers that run the weights and the routers read it too.
 
 use super::ReasoningForm;
 use super::openai::{Family, History, Store};
+use crate::config::MaxTokensField;
 
 pub(super) const FAMILY: Family = Family {
     history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent },
     store: Store::Sent,
     efforts: Some(&[("low", "low"), ("medium", "low"), ("high", "high"), ("xhigh", "max"), ("max", "max")]),
+    max_tokens_field: MaxTokensField::MaxTokens,
 };
 
 #[cfg(test)]

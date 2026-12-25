@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Answer, Broken, Collector, Lenient, Message, ReasoningForm, Request, Usage, mistral};
-use crate::config::{Model, ReasoningHistory};
+use crate::config::{MaxTokensField, Model, ReasoningHistory};
 
 /// The parameters of a family of servers that speak this format. A setting of the endpoint or of
 /// the model wins over each of them.
@@ -25,6 +25,8 @@ pub(super) struct Family {
     /// The thinking level to the word of `reasoning_effort`, when the model has no table. A level
     /// that the table does not hold sends no word. None sends each level as it is.
     pub(super) efforts: Option<&'static [(&'static str, &'static str)]>,
+    /// The field of the output limit that the servers of the family read.
+    pub(super) max_tokens_field: MaxTokensField,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +46,8 @@ pub(super) enum Store {
 }
 
 /// The chat completions API itself.
-pub(super) const FAMILY: Family = Family { history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent }, store: Store::Sent, efforts: None };
+pub(super) const FAMILY: Family =
+    Family { history: History::AsMarked { unmarked: ReasoningForm::ReasoningContent }, store: Store::Sent, efforts: None, max_tokens_field: MaxTokensField::MaxCompletionTokens };
 
 /// Where the reasoning of the earlier answers goes in a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,9 +83,11 @@ struct Body<'a> {
     store: Option<bool>,
     #[serde(skip_serializing_if = "<[Value]>::is_empty")]
     tools: &'a [Value],
-    /// The name of the current API. Servers that know only max_tokens read it as that.
+    /// The output limit, in the field that `MaxTokensField` names. The other one stays out.
     #[serde(skip_serializing_if = "Option::is_none")]
     max_completion_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
     /// The thinking budget under the name that the endpoint gives it, and the extra fields of the
@@ -115,6 +120,10 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
         more.insert(thinking.field.clone(), json!(budget));
     }
     more.extend(endpoint.extra_body.clone());
+    let (max_completion_tokens, max_tokens) = match model.max_tokens_field.unwrap_or(family.max_tokens_field) {
+        MaxTokensField::MaxCompletionTokens => (most, None),
+        MaxTokensField::MaxTokens => (None, most),
+    };
     let body = Body {
         model: &request.choice.model,
         messages: request.messages.iter().map(|m| message(m, placement)).collect(),
@@ -122,7 +131,8 @@ pub(super) fn body(request: &Request, family: &Family) -> Value {
         stream_options: StreamOptions { include_usage: true },
         store: store.then_some(false),
         tools: request.tools,
-        max_completion_tokens: most,
+        max_completion_tokens,
+        max_tokens,
         reasoning_effort: level.and_then(|level| effort_word(family, model, level)),
         more,
     };
