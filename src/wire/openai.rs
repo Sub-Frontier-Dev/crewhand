@@ -48,22 +48,24 @@ pub(super) const FAMILY: Family = Family { history: History::AsMarked { unmarked
 
 /// Where the reasoning of the earlier answers goes in a request.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Placement {
+pub(super) enum Placement<'a> {
     /// In the form that each answer marked, and in `unmarked` for an answer that marked none.
     AsMarked {
         unmarked: ReasoningForm,
     },
-    In(ReasoningForm),
+    /// In each of these forms. `Config::check` lets `thinking` stand only alone.
+    In(&'a [ReasoningForm]),
     Nowhere,
 }
 
-impl Placement {
+impl Placement<'_> {
     /// A form that the model names wins over the form of the family.
-    fn of(family: &Family, model: &Model) -> Placement {
-        match (model.reasoning_history, model.reasoning_field, family.history) {
+    fn of<'a>(family: &'a Family, model: &'a Model) -> Placement<'a> {
+        match (model.reasoning_history, &model.reasoning_field, &family.history) {
             (ReasoningHistory::Drop, _, _) => Placement::Nowhere,
-            (ReasoningHistory::Keep, Some(form), _) | (ReasoningHistory::Keep, None, History::Only(form)) => Placement::In(form),
-            (ReasoningHistory::Keep, None, History::AsMarked { unmarked }) => Placement::AsMarked { unmarked },
+            (ReasoningHistory::Keep, Some(fields), _) => Placement::In(fields.forms()),
+            (ReasoningHistory::Keep, None, History::Only(form)) => Placement::In(std::slice::from_ref(form)),
+            (ReasoningHistory::Keep, None, History::AsMarked { unmarked }) => Placement::AsMarked { unmarked: *unmarked },
         }
     }
 }
@@ -139,7 +141,8 @@ fn effort_word<'a>(family: &Family, model: &'a Model, level: &'a str) -> Option<
 
 /// The message as the default family sends it, with its reasoning in the form of its server.
 pub(super) fn recorded(message: &Message) -> Value {
-    let placement = Placement::of(&FAMILY, &Model::default());
+    let model = Model::default();
+    let placement = Placement::of(&FAMILY, &model);
     serde_json::to_value(self::message(message, placement)).expect("a message of strings serializes")
 }
 
@@ -212,7 +215,7 @@ struct Function<'a> {
     arguments: &'a str,
 }
 
-fn message(message: &Message, placement: Placement) -> WireMessage<'_> {
+fn message<'a>(message: &'a Message, placement: Placement<'_>) -> WireMessage<'a> {
     match message {
         Message::System(text) => WireMessage::System { content: text },
         Message::User { text, images } if images.is_empty() => WireMessage::User { content: UserContent::Text(text) },
@@ -225,23 +228,27 @@ fn message(message: &Message, placement: Placement) -> WireMessage<'_> {
     }
 }
 
-fn assistant(answer: &Answer, placement: Placement) -> WireMessage<'_> {
+fn assistant<'a>(answer: &'a Answer, placement: Placement<'_>) -> WireMessage<'a> {
     let reasoning = answer.reasoning.as_ref().filter(|r| !r.text.is_empty());
-    let placed = match (reasoning, placement) {
-        (None, _) | (Some(_), Placement::Nowhere) => None,
-        (Some(r), Placement::AsMarked { unmarked }) => Some((r.form.unwrap_or(unmarked), r.text.as_str())),
-        (Some(r), Placement::In(form)) => Some((form, r.text.as_str())),
+    let marked: [ReasoningForm; 1];
+    let (text, forms): (&str, &[ReasoningForm]) = match (reasoning, placement) {
+        (None, _) | (Some(_), Placement::Nowhere) => ("", &[]),
+        (Some(r), Placement::AsMarked { unmarked }) => {
+            marked = [r.form.unwrap_or(unmarked)];
+            (r.text.as_str(), &marked)
+        }
+        (Some(r), Placement::In(forms)) => (r.text.as_str(), forms),
     };
     let tool_calls = answer.calls.iter().map(|c| ToolCall { id: &c.id, kind: CallKind::Function, function: Function { name: &c.name, arguments: &c.arguments } }).collect();
-    if let Some((ReasoningForm::Thinking, thinking)) = placed {
-        let content = Some(AssistantContent::Parts(mistral::content(thinking, &answer.text)));
+    if forms.contains(&ReasoningForm::Thinking) {
+        let content = Some(AssistantContent::Parts(mistral::content(text, &answer.text)));
         return WireMessage::Assistant { content, tool_calls, reasoning: BTreeMap::new() };
     }
     // Next to tool calls, an empty text is null, as most chat templates expect it. Without a call,
     // an empty text stays a text: strict servers refuse a message that has neither, such as an
     // answer of thoughts alone, and then each later request of the session fails.
     let content = (!answer.text.is_empty() || answer.calls.is_empty()).then_some(AssistantContent::Text(&answer.text));
-    WireMessage::Assistant { content, tool_calls, reasoning: placed.into_iter().collect() }
+    WireMessage::Assistant { content, tool_calls, reasoning: forms.iter().map(|form| (*form, text)).collect() }
 }
 
 /// One event of a stream, or a whole answer.

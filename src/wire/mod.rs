@@ -27,6 +27,7 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub(crate) use crewhand_protocol::config::ReasoningFields;
 pub(crate) use crewhand_protocol::{Lenient, ReasoningForm};
 
 use crate::config::{Choice, Endpoint, Model, ReasoningHistory};
@@ -45,14 +46,27 @@ fn family(wire: Wire) -> &'static openai::Family {
     }
 }
 
-/// Refuses a form for the reasoning of earlier answers that the server of this family refuses.
-pub(crate) fn check_reasoning_field(wire: Wire, reasoning_field: Option<ReasoningForm>) -> Result<()> {
-    match (family(wire).history, reasoning_field) {
-        (openai::History::Only(only), Some(form)) if form != only => {
-            bail!("the wire format {} takes reasoning only as {}, and its server refuses another form. Remove reasoning_field, or set it to {}", word(wire), word(only), word(only))
-        }
-        (openai::History::AsMarked { .. } | openai::History::Only(_), _) => Ok(()),
+/// Refuses a form for the reasoning of earlier answers that the server of this family refuses, and
+/// a list of forms that would send one reasoning twice in one place or in the content and a field.
+pub(crate) fn check_reasoning_field(wire: Wire, reasoning_field: Option<&ReasoningFields>) -> Result<()> {
+    let forms = reasoning_field.map_or(&[][..], ReasoningFields::forms);
+    if reasoning_field.is_some() && forms.is_empty() {
+        bail!("reasoning_field is an empty list. Name one form or more, or remove it");
     }
+    for (n, form) in forms.iter().enumerate() {
+        if forms.iter().take(n).any(|earlier| earlier == form) {
+            bail!("reasoning_field names {} twice. Name each form once", word(form));
+        }
+    }
+    if forms.len() > 1 && forms.contains(&ReasoningForm::Thinking) {
+        bail!("reasoning_field lists thinking with a field, so the reasoning would go into the content and into a field. Use thinking alone, or only fields");
+    }
+    if let openai::History::Only(only) = family(wire).history
+        && forms.iter().any(|form| *form != only)
+    {
+        bail!("the wire format {} takes reasoning only as {}, and its server refuses another form. Remove reasoning_field, or set it to {}", word(wire), word(only), word(only));
+    }
+    Ok(())
 }
 
 /// Refuses the field `store` for a family whose server refuses it.

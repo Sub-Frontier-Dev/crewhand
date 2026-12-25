@@ -213,13 +213,35 @@ fn a_model_can_name_the_field_that_its_reasoning_goes_back_in() {
         answer("done", Some(("think b", ReasoningForm::ReasoningContent)), Vec::new()),
         answer("plain", None, Vec::new()),
     ];
-    let model = Model { reasoning_field: Some(ReasoningForm::ReasoningContent), ..Model::default() };
+    let model = Model { reasoning_field: Some(ReasoningForm::ReasoningContent.into()), ..Model::default() };
     let named = sent(&model, &history);
     assert_eq!(named[1], json!({"role": "assistant", "content": null, "reasoning_content": "think a", "tool_calls": [c1()]}));
     assert_eq!(named[3], json!({"role": "assistant", "content": "done", "reasoning_content": "think b"}), "a reasoning in the named field stays");
     assert_eq!(named[4], json!({"role": "assistant", "content": "plain"}), "an answer without reasoning gets no field");
     let dropped = sent(&Model { reasoning_history: ReasoningHistory::Drop, ..model }, &history);
     assert!(dropped.iter().all(|m| m.get("reasoning_content").is_none() && m.get("reasoning").is_none()), "drop wins");
+}
+
+#[test]
+fn a_model_can_send_its_reasoning_back_in_several_fields() {
+    use crate::wire::ReasoningFields;
+    let history = [
+        Message::user("go"),
+        answer("", Some(("think a", ReasoningForm::Reasoning)), vec![call("c1", "{}")]),
+        tool("c1", "ok"),
+        answer("done", Some(("think b", ReasoningForm::ReasoningText)), Vec::new()),
+        answer("plain", None, Vec::new()),
+    ];
+    let fields = ReasoningFields::Several(vec![ReasoningForm::ReasoningContent, ReasoningForm::Reasoning]);
+    let model = Model { reasoning_field: Some(fields), ..Model::default() };
+    let both = sent(&model, &history);
+    assert_eq!(both[1], json!({"role": "assistant", "content": null, "reasoning_content": "think a", "reasoning": "think a", "tool_calls": [c1()]}));
+    assert_eq!(both[3], json!({"role": "assistant", "content": "done", "reasoning_content": "think b", "reasoning": "think b"}), "whatever field the answer came in");
+    assert_eq!(both[4], json!({"role": "assistant", "content": "plain"}), "an answer without reasoning gets no field");
+    let dropped = sent(&Model { reasoning_history: ReasoningHistory::Drop, ..model }, &history);
+    assert!(dropped.iter().all(|m| m.get("reasoning_content").is_none() && m.get("reasoning").is_none()), "drop wins");
+    let thinking = sent(&Model { reasoning_field: Some(ReasoningFields::Several(vec![ReasoningForm::Thinking])), ..Model::default() }, &history);
+    assert_eq!(thinking[3]["content"][0]["type"], "thinking", "{}", thinking[3]);
 }
 
 #[test]

@@ -68,7 +68,7 @@ mod tests {
         let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::Qwen, &Model::default(), level));
         assert_eq!(words, [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("xhigh")), Some(json!("xhigh")), None, None, None]);
         assert_eq!(effort(Wire::Qwen, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
-        let named = Model { reasoning_field: Some(ReasoningForm::ReasoningContent), ..Model::default() };
+        let named = Model { reasoning_field: Some(ReasoningForm::ReasoningContent.into()), ..Model::default() };
         let sent = body(&endpoint(Wire::Qwen), &named, None, &conversation());
         assert_eq!(sent["messages"][2]["reasoning_content"], "I read it.", "a named field wins over the marked form");
         assert!(sent["messages"][2].get("reasoning").is_none());

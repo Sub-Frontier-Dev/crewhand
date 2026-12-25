@@ -66,7 +66,7 @@ mod tests {
         let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::Glm, &Model::default(), level));
         assert_eq!(words, [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None], "no level sends the word none");
         assert_eq!(effort(Wire::Glm, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
-        let named = Model { reasoning_field: Some(ReasoningForm::Reasoning), ..Model::default() };
+        let named = Model { reasoning_field: Some(ReasoningForm::Reasoning.into()), ..Model::default() };
         assert_eq!(body(&endpoint(Wire::Glm), &named, None, &conversation())["messages"][5]["reasoning"], "Sure.", "a named field wins");
         let quiet = Endpoint { send_store: Some(false), ..endpoint(Wire::Glm) };
         assert!(body(&quiet, &Model::default(), None, &[]).get("store").is_none());

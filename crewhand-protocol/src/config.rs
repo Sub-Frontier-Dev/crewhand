@@ -158,8 +158,8 @@ pub struct Model {
     pub reasoning_history: ReasoningHistory,
     /// The form that the reasoning of each earlier answer goes back in: a field, or thinking parts.
     /// Without it, the form that the server used for it. A router can send the reasoning in a field
-    /// that the chat template of the model does not read.
-    pub reasoning_field: Option<ReasoningForm>,
+    /// that the chat template of the model does not read. A list sends it in each of its fields.
+    pub reasoning_field: Option<ReasoningFields>,
     /// The name of the server of the model, one of `endpoints`. Empty: the main `endpoint`.
     pub endpoint: String,
 }
@@ -177,6 +177,62 @@ impl Default for Model {
             reasoning_field: None,
             endpoint: String::new(),
         }
+    }
+}
+
+/// The forms of `reasoning_field`: one word, or a list of words for a gateway whose backends read
+/// different fields. It is written in the shape that it was read in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReasoningFields {
+    One(ReasoningForm),
+    Several(Vec<ReasoningForm>),
+}
+
+impl ReasoningFields {
+    pub fn forms(&self) -> &[ReasoningForm] {
+        match self {
+            ReasoningFields::One(form) => std::slice::from_ref(form),
+            ReasoningFields::Several(forms) => forms,
+        }
+    }
+}
+
+impl From<ReasoningForm> for ReasoningFields {
+    fn from(form: ReasoningForm) -> ReasoningFields {
+        ReasoningFields::One(form)
+    }
+}
+
+impl Serialize for ReasoningFields {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ReasoningFields::One(form) => form.serialize(serializer),
+            ReasoningFields::Several(forms) => forms.serialize(serializer),
+        }
+    }
+}
+
+/// By hand, so that a wrong word gets the error of `ReasoningForm`, which lists the valid words.
+impl<'de> Deserialize<'de> for ReasoningFields {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<ReasoningFields, D::Error> {
+        struct Fields;
+        impl<'de> serde::de::Visitor<'de> for Fields {
+            type Value = ReasoningFields;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a form of the reasoning, or a list of forms")
+            }
+            fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<ReasoningFields, E> {
+                ReasoningForm::deserialize(serde::de::value::StrDeserializer::<E>::new(word)).map(ReasoningFields::One)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<ReasoningFields, A::Error> {
+                let mut forms = Vec::new();
+                while let Some(form) = seq.next_element::<ReasoningForm>()? {
+                    forms.push(form);
+                }
+                Ok(ReasoningFields::Several(forms))
+            }
+        }
+        deserializer.deserialize_any(Fields)
     }
 }
 
