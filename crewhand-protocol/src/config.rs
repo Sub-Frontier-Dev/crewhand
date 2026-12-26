@@ -383,7 +383,7 @@ impl Role {
     pub fn choice(&self, lead: &Choice) -> Choice {
         match &self.model {
             Some(model) if !model.is_empty() => Choice { model: model.clone(), effort: self.effort.clone() },
-            _ => lead.clone(),
+            _ => Choice { model: lead.model.clone(), effort: self.effort.clone().or_else(|| lead.effort.clone()) },
         }
     }
 }

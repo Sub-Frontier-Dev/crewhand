@@ -239,6 +239,12 @@ fn a_helper_without_a_model_takes_the_choice_of_its_lead() {
     assert_eq!(Role::default().choice(&lead), lead);
     let own = Role { model: Some("small".into()), effort: None, ..Role::default() };
     assert_eq!(own.choice(&lead), Choice { model: "small".into(), effort: None });
+    // Without a model of its own, a role can still have a level of its own.
+    for model in [None, Some(String::new())] {
+        let low = Role { model, effort: Some("low".into()), ..Role::default() };
+        assert_eq!(low.choice(&lead), Choice { model: "big".into(), effort: Some("low".into()) });
+        assert_eq!(low.choice(&Choice { effort: None, ..lead.clone() }), Choice { model: "big".into(), effort: Some("low".into()) });
+    }
     assert_eq!(expand_home(Path::new("~/x")), home().join("x"));
     assert_eq!(expand_home(Path::new("/a/~/x")), PathBuf::from("/a/~/x"));
 }
