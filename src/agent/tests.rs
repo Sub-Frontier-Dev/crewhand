@@ -431,8 +431,8 @@ async fn a_notice_names_the_folders_of_the_worker_as_its_commands_see_them() {
     // A background job that ends, a helper that ends, and a helper that names its folder.
     for (sent, shown) in [
         (format!("background job bash-1 finished. [the whole output is kept in {}/crewhand-out/out-0003.txt]", own.display()), "kept in /tmp/crewhand-out/out-0003.txt]"),
-        (format!("Background subagent res-a finished: see {}/notes.md", own.display()), "see /tmp/notes.md"),
-        (format!("Background subagent res-b finished: wrote {}/a and {}/b", own.display(), own.display()), "wrote /tmp/a and /tmp/b"),
+        (format!("Helper res-a finished: see {}/notes.md", own.display()), "see /tmp/notes.md"),
+        (format!("Helper res-b finished: wrote {}/a and {}/b", own.display(), own.display()), "wrote /tmp/a and /tmp/b"),
     ] {
         agent.notices_tx.send(sent).unwrap();
         agent.deliver();
@@ -446,14 +446,14 @@ async fn a_helper_works_in_its_folder_and_comes_back_with_a_continued_session() 
     let (mut agent, _bodies, root) = scripted_agent(|_, _| (json!({"content": "done"}), "stop", 10), None, 10).await;
     std::fs::create_dir_all(root.join("sub")).unwrap();
     let started = agent.start_helper("start_researcher", &json!({"description": "find", "prompt": "Find it.", "name": "res-a", "cwd": "sub"})).unwrap();
-    assert_eq!(started, "started subagent res-a");
+    assert_eq!(started, "started helper res-a");
     assert_eq!(agent.helpers[0].name, "res-a");
     let sessions_before = std::fs::read_dir(root.join("sessions")).unwrap().count();
     assert!(agent.start_helper("start_researcher", &json!({"description": "x", "prompt": "y", "cwd": "/etc"})).is_err(), "a folder outside the work folder");
     assert!(agent.start_helper("start_researcher", &json!({"description": "x", "prompt": "y", "name": "Bad Name"})).is_err(), "a name against the schema");
     assert_eq!(std::fs::read_dir(root.join("sessions")).unwrap().count(), sessions_before, "a refused start leaves no session");
     let notice = tokio::time::timeout(Duration::from_secs(10), agent.notices.recv()).await.unwrap().unwrap();
-    assert!(notice.contains("Background subagent res-a finished") && notice.contains("done"), "{notice}");
+    assert!(notice.contains("Helper res-a finished") && notice.contains("done"), "{notice}");
     let (session, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
     assert_eq!(replay.helpers.len(), 1);
     let mut again = Agent::new(agent.shared.clone(), coder(agent.choice.clone()), session, replay.history);
