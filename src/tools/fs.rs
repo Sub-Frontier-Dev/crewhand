@@ -21,7 +21,7 @@ pub(super) fn head_bytes(text: &str, most: usize) -> &str {
 
 /// The first FILE_BYTES of a regular file that the view shows, and whether the file is longer. A
 /// FIFO, a device or a folder is refused, because a read of it could block or never end.
-pub(super) fn read_bounded(view: &View, path: &Path) -> Result<(Vec<u8>, bool)> {
+fn read_bounded(view: &View, path: &Path) -> Result<(Vec<u8>, bool)> {
     use std::io::Read;
     let file = open_shown(view, path)?;
     let meta = file.metadata().with_context(|| format!("cannot read \"{}\"", path.display()))?;
@@ -35,17 +35,39 @@ pub(super) fn read_bounded(view: &View, path: &Path) -> Result<(Vec<u8>, bool)> 
 
 /// Opens a file or a folder to read, and checks the real place of what it opened against the view.
 /// The check comes after the open, from the kernel, so that a link that a command changes between
-/// a check and the open cannot lead the tool into a hidden folder. It opens without waiting, so
-/// that a FIFO does not block.
+/// a check and the open cannot lead the tool into a hidden folder.
 fn open_shown(view: &View, path: &Path) -> Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("cannot read \"{}\": not found", path.display()),
-        Err(e) => bail!("cannot read \"{}\": {e}", path.display()),
-    };
+    let file = open_any(path)?;
     view.check_real(&real_of(&file)?, path)?;
     Ok(file)
+}
+
+/// Opens a file or a folder without a look at the view. It opens without waiting, so that a FIFO
+/// does not block.
+fn open_any(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("cannot read \"{}\": not found", path.display()),
+        Err(e) => bail!("cannot read \"{}\": {e}", path.display()),
+    }
+}
+
+/// Refuses a place that a search names but cannot search. An empty result would say that nothing
+/// matches there.
+pub(super) fn check_place(view: &View, path: &Path) -> Result<()> {
+    let real = real_of(&open_any(path)?)?;
+    // A walk can start in a hidden folder that holds a shown one, and it finds only the shown files.
+    if view.shown.iter().any(|shown| shown.starts_with(&real)) { Ok(()) } else { view.check_real(&real, path) }
+}
+
+/// The text of a file that the view shows, up to FILE_BYTES, and whether the file is longer.
+pub(super) fn text_of(view: &View, path: &Path) -> Result<(String, bool)> {
+    let (bytes, longer) = read_bounded(view, path)?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        bail!("{} is a binary file", path.display());
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), longer))
 }
 
 fn real_of(file: &std::fs::File) -> Result<PathBuf> {
@@ -126,11 +148,7 @@ fn read_one(cwd: &Path, view: &View, given: &str, args: &Value, budget: Option<u
     if path.is_dir() {
         return list_folder(view, &path);
     }
-    let (bytes, longer) = read_bounded(view, &path)?;
-    if bytes.iter().take(8000).any(|b| *b == 0) {
-        bail!("{} is a binary file", path.display());
-    }
-    let text = String::from_utf8_lossy(&bytes);
+    let (text, longer) = text_of(view, &path)?;
     let offset = args["offset"].as_f64().map_or(1, |o| usize::try_from(crate::whole(o).max(1)).unwrap_or(usize::MAX));
     let limit = args["limit"].as_f64().map(|l| usize::try_from(crate::whole(l).max(1)).unwrap_or(usize::MAX));
     // A limit of the call is a choice of the agent, so only a read without one has the budget.
@@ -412,6 +430,10 @@ fn base(cwd: &Path, args: &Value) -> PathBuf {
 pub fn glob(cwd: &Path, view: &View, args: &Value) -> Result<String> {
     let pattern = args["pattern"].as_str().context("glob needs pattern")?;
     let root = base(cwd, args);
+    check_place(view, &root)?;
+    if !root.is_dir() {
+        bail!("{} is a file, not a folder", root.display());
+    }
     // A pattern without a separator matches the name of a file at any depth.
     let full = if pattern.contains('/') { pattern.to_string() } else { format!("**/{pattern}") };
     let matcher = globset::GlobBuilder::new(&full).literal_separator(true).build()?.compile_matcher();
@@ -626,6 +648,28 @@ mod tests {
     }
 
     #[test]
+    fn a_search_names_a_hidden_place_and_goes_through_one_that_holds_a_shown_folder() {
+        let root = folder();
+        let (home, work) = (root.join("home"), root.join("home/work"));
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(home.join(".ssh/id.txt"), "plain key\n").unwrap();
+        std::fs::write(work.join("a.txt"), "plain\n").unwrap();
+        let view = View::new(std::slice::from_ref(&home), std::slice::from_ref(&work));
+        let find = |path: &str| glob(&work, &view, &json!({"pattern": "*.txt", "path": path})).map_err(|e| format!("{e:#}"));
+        let search = |path: &str| grep(&work, &view, &json!({"pattern": "plain", "path": path, "output": "files"})).map_err(|e| format!("{e:#}"));
+        for hidden in ["../.ssh", "../.ssh/id.txt"] {
+            assert!(find(hidden).unwrap_err().contains("hides"), "{hidden}");
+            assert!(search(hidden).unwrap_err().contains("hides"), "{hidden}");
+        }
+        for above in ["..", home.to_str().unwrap()] {
+            assert_eq!(find(above).unwrap(), "work/a.txt");
+            assert_eq!(search(above).unwrap(), "1 match in 1 file:\n\nwork/a.txt: 1");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_write_goes_through_no_link_and_the_deepest_folder_of_the_view_decides() {
         let root = folder();
         let (home, work) = (root.join("home"), root.join("home/work"));
@@ -673,6 +717,20 @@ mod tests {
             assert!(part(offset, limit).contains("is past the end: the file has 3 lines"), "{offset} {limit:?}");
         }
         assert!(part(-5.0, Some(-5.0)).contains("\n1: one\n(lines 1-1 of 3."), "the first line at least");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn glob_names_a_folder_that_it_cannot_search() {
+        let dir = folder_in(&std::env::temp_dir());
+        std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+        std::fs::create_dir(dir.join("empty")).unwrap();
+        let find = |path: &str| glob(&dir, &View::default(), &serde_json::json!({"pattern": "*.txt", "path": path})).map_err(|e| format!("{e:#}"));
+        assert!(find("gone").unwrap_err().contains("not found"));
+        assert!(find("a.txt/below").unwrap_err().contains("cannot read"));
+        assert!(find("a.txt").unwrap_err().contains("is a file, not a folder"));
+        assert_eq!(find("empty").unwrap(), "No files found");
+        assert!(find(".").unwrap().contains("a.txt"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
