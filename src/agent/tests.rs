@@ -81,7 +81,7 @@ async fn scripted_agent_with(decide: Decide, window: Option<u64>, big: usize, ed
     // A test that wants commands runs them without a sandbox.
     let unsandboxed = config.sandbox.runner == crate::config::Runner::Named(crate::config::RunnerName::Unsandboxed);
     let shared = Arc::new(Shared {
-        gate: Arc::new(crate::agent::gate::Gate::new(config.endpoint.parallel)),
+        gates: crate::agent::gate::Gates::of(&config),
         config,
         extensions,
         prompts: Prompts::default(),
@@ -552,7 +552,7 @@ async fn on_a_server_of_one_request_at_once_the_lead_waits_for_the_whole_turn_of
         },
         None,
         10,
-        |c| c.endpoint.parallel = 1,
+        |c| c.endpoint.parallel = Some(1),
     )
     .await;
     agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
@@ -560,6 +560,50 @@ async fn on_a_server_of_one_request_at_once_the_lead_waits_for_the_whole_turn_of
     assert_eq!(order, [false, true, true, false], "the lead, the two steps of its helper, then the lead");
     assert!(bodies.lock().unwrap()[3].to_string().contains("FOUND-IT"), "the lead gets the report of its helper in the step that waited");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn the_agents_of_each_endpoint_take_turns_among_themselves() {
+    /// The helpers `res-a` and `res-b` run on an endpoint of their own.
+    fn with_second(c: &mut Config, main: Option<usize>, second: Option<usize>) {
+        c.sandbox.runner = crate::config::Runner::Named(crate::config::RunnerName::Unsandboxed);
+        c.endpoint.parallel = main;
+        c.endpoints = vec![crate::config::Endpoint { name: "second".into(), parallel: second, ..c.endpoint.clone() }];
+        c.models = vec![crate::config::Model { id: "h".into(), endpoint: "second".into(), ..Default::default() }];
+        c.helpers.roles[0].model = Some("h".into());
+    }
+    let decide: Decide = |body, _| {
+        let after_tool = body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool");
+        match (is_helper(body), after_tool) {
+            (false, false) => (
+                calls(&[("start_researcher", r#"{"prompt": "Find it. A", "description": "a"}"#), ("start_researcher", r#"{"prompt": "Find it. B", "description": "b"}"#)]),
+                "tool_calls",
+                10,
+            ),
+            (true, false) => (calls(&[("bash", r#"{"command": "sleep 0.3"}"#)]), "tool_calls", 10),
+            (true, true) => (json!({"content": "FOUND-IT"}), "stop", 10),
+            (false, true) => (json!({"content": "done"}), "stop", 10),
+        }
+    };
+    type Edit = fn(&mut Config);
+    let cases: [(Edit, &str); 2] = [
+        // No limit for the helpers, and a limit of one for the lead alone.
+        (|c| with_second(c, Some(1), None), "together"),
+        (|c| with_second(c, None, Some(1)), "in turn"),
+    ];
+    for (edit, helpers) in cases {
+        let (mut agent, bodies, root) = scripted_agent_with(decide, None, 10, edit).await;
+        let turn = tokio::time::timeout(Duration::from_secs(60), agent.run_turn(None)).await;
+        turn.expect("no agent waits for good").unwrap_or_else(|_| panic!("the turn failed"));
+        let bodies = bodies.lock().unwrap();
+        let second_of_lead = bodies.iter().filter(|b| !is_helper(b)).nth(1).unwrap().to_string();
+        assert!(!second_of_lead.contains("FOUND-IT"), "the lead waits for no helper of another endpoint: {helpers}");
+        let order: String = bodies.iter().filter(|b| is_helper(b)).map(|b| if b.to_string().contains("Find it. A") { 'a' } else { 'b' }).collect();
+        assert_eq!(order.len(), 4, "{order}");
+        assert_eq!(order == "aabb", helpers == "in turn", "{helpers}: {order}");
+        drop(bodies);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -579,7 +623,7 @@ async fn the_answer_hooks_judge_only_the_answer_that_ends_the_turn() {
         None,
         10,
         |c| {
-            c.endpoint.parallel = 2;
+            c.endpoint.parallel = Some(2);
             c.sandbox.runner = crate::config::Runner::Named(crate::config::RunnerName::Unsandboxed);
             // The hook keeps each answer that it sees, in the work folder, and accepts it.
             let keep = "cat >> seen.jsonl; echo >> seen.jsonl".to_string();

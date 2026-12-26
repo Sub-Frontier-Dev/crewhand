@@ -70,7 +70,7 @@ impl Agent {
 
     pub(super) fn spawn_helper(&mut self, mut agent: Agent, name: String, label: String, start_now: bool) {
         let running = Arc::new(AtomicBool::new(start_now));
-        agent.rank = self.shared.gate.add(running.clone());
+        agent.rank = agent.gate.add(running.clone());
         let tx = agent.notices_tx.clone();
         self.helpers.push(HelperHandle { name: name.clone(), label, tx, running: running.clone() });
         tokio::spawn(helper_loop(agent, name, self.notices_tx.clone(), running, start_now));
@@ -128,7 +128,7 @@ pub(super) fn helper_loop(
         }
         loop {
             let result = {
-                let _running = super::gate::Running::start(running.clone(), agent.shared.gate.clone());
+                let _running = super::gate::Running::start(running.clone(), agent.gate.clone());
                 agent.run_turn(input.take()).await
             };
             let prompts = &agent.shared.prompts;

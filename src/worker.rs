@@ -129,7 +129,7 @@ pub async fn run(setup: Setup, start: Start) -> Result<Outcome> {
     let output = Arc::new(tools::output::Store::new(&config.tool_output, &tmp, prompts.clone()));
     let view = Arc::new(tools::fs::View::of(&config.sandbox));
     let shared = Arc::new(Shared {
-        gate: Arc::new(crate::agent::gate::Gate::new(config.endpoint.parallel)),
+        gates: crate::agent::gate::Gates::of(&config),
         runner,
         client: reqwest::Client::builder().no_proxy().build()?,
         git_root: git_root(&cwd),
