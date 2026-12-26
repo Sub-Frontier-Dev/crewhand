@@ -425,6 +425,8 @@ done
             let message = &request.body;
             let sent = request.head.lines().find_map(|l| l.strip_prefix("mcp-session-id:").map(|v| v.trim().to_string()));
             let (status, extra, result) = match message["method"].as_str().unwrap_or("") {
+                // The first request of a session has no id, also after a session that is gone.
+                "initialize" if sent.is_some() => ("400 Bad Request", String::new(), Value::Null),
                 "initialize" => {
                     let id = format!("s{}", starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
                     known.lock().unwrap().push(id.clone());

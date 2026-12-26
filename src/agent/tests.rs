@@ -598,6 +598,26 @@ async fn the_reasoning_of_an_answer_goes_back_with_it() {
 }
 
 #[tokio::test]
+async fn a_hook_before_a_tool_judges_the_path_that_the_tool_opens() {
+    use crate::config::HookEvent::BeforeTool;
+    let (mut agent, _bodies, root) =
+        scripted_agent_with(|_, _| (json!({"content": "done"}), "stop", 10), None, 10, |c| c.hooks = vec![hook(BeforeTool, "cat > seen.json; echo '{\"decision\": \"deny\"}'", 5)])
+            .await;
+    let own = root.join("own-tmp");
+    std::fs::create_dir(&own).unwrap();
+    Arc::get_mut(&mut agent.shared).unwrap().tmp = crate::tools::tmp::TmpView { own: Some(own.clone()), sandboxed: true, ..Default::default() };
+    let args = json!({"file_path": "/tmp/x.txt", "content": "x", "old_string": "x", "new_string": "y"});
+    for name in ["read", "write", "edit"] {
+        let tool = Tool::parse(name).unwrap();
+        let refused = if tool.access() == Access::Read { agent.run_reading(&tool, &args).await } else { agent.run_changing(&tool, &args).await };
+        assert!(refused.is_error && !refused.ran, "{name}: {refused:?}");
+        let seen: Value = serde_json::from_str(&std::fs::read_to_string(root.join("seen.json")).unwrap()).unwrap();
+        assert_eq!((&seen["tool"], &seen["arguments"]["file_path"]), (&json!(name), &json!(own.join("x.txt"))));
+        std::fs::remove_file(root.join("seen.json")).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_command_without_a_sandbox_did_not_run() {
     let (mut agent, _bodies, _root) = scripted_agent(|_, _| (json!({"content": "done"}), "stop", 10), None, 10).await;
     let refused = agent.run_changing(&Tool::parse("bash").unwrap(), &json!({"command": "ls"})).await;
