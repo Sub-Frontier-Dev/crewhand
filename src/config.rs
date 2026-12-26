@@ -352,6 +352,7 @@ fn check_server(field: &str, server: &Endpoint) -> Result<()> {
             bail!("{field}.session_header is an empty list. Name one header or more, or remove it");
         }
         check_header_names(&format!("{field}.session_header"), names.as_slice())?;
+        check_session_headers(field, server, names.as_slice())?;
     }
     crate::wire::check_session_fields(server).with_context(|| format!("{field}.session_body_fields"))?;
     check_header_names(&format!("{field}.record_headers"), &server.record_headers)?;
@@ -359,6 +360,24 @@ fn check_server(field: &str, server: &Endpoint) -> Result<()> {
         Some(name) => check_bearer(&format!("the server {field}"), name, &server.headers),
         None => Ok(()),
     }
+}
+
+/// The session id goes into a header of its own. A header that also gets another value would go out
+/// twice, or with the wrong one of the two.
+fn check_session_headers(field: &str, server: &Endpoint, names: &[String]) -> Result<()> {
+    for name in names {
+        let is = |other: &str| name.eq_ignore_ascii_case(other);
+        if server.headers.keys().any(|set| is(set)) {
+            bail!("{field}.session_header names the header {name:?}, which {field}.headers sets: remove it from one of them");
+        }
+        if server.api_key_env.is_some() && is(reqwest::header::AUTHORIZATION.as_str()) {
+            bail!("{field}.session_header names the header {name:?}, which carries the key of {field}.api_key_env: name another header");
+        }
+        if is(reqwest::header::CONTENT_TYPE.as_str()) {
+            bail!("{field}.session_header names the header {name:?}, which crewhand sets: name another header");
+        }
+    }
+    Ok(())
 }
 
 /// The one rule of a token from the variable `name`, for the key of the endpoint and the token of

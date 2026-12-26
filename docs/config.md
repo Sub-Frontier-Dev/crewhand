@@ -61,7 +61,7 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 
 A router or a gateway can send the requests of one conversation to the same backend, so that the backend finds the conversation in its prompt cache. It needs a value that names the conversation. crewhand sends the session id of the agent for it, in the forms that the server reads:
 
-- `session_header` puts the id into each header that it names. Servers read different headers, so a list such as `[x-session-affinity, x-session-id]` covers several.
+- `session_header` puts the id into each header that it names. Servers read different headers, so a list such as `[x-session-affinity, x-session-id]` covers several. The check refuses a header that gets another value too: one of `headers`, `Authorization` beside `api_key_env`, and `Content-Type`.
 - `session_body_fields` puts the id into each body field that it names, as a top-level text field. Some servers read a cache key there, such as `prompt_cache_key` of the API of OpenAI. The check refuses a field that the body of crewhand already uses, a field of `extra_body` or of `thinking_budget`, and a name given twice. A server that refuses a field that it does not know refuses the request. The wire format `mistral` takes no such field.
 
 `session_scope` decides whose id a helper sends:
