@@ -137,7 +137,7 @@ fn read_one(cwd: &Path, view: &View, given: &str, args: &Value, budget: Option<u
     let budget = budget.filter(|_| limit.is_none());
     let lines: Vec<&str> = text.lines().collect();
     let mut out = format!("<path>{}</path>\n<type>file</type>\n<content>\n", path.display());
-    let end = (offset - 1 + limit.unwrap_or(READ_LINES)).min(lines.len());
+    let end = (offset - 1).saturating_add(limit.unwrap_or(READ_LINES)).min(lines.len());
     let (mut used, mut last) = (0, offset - 1);
     for (n, line) in lines.iter().enumerate().take(end).skip(offset - 1) {
         let shown: String = line.chars().take(LINE_CHARS).collect();
@@ -661,6 +661,19 @@ mod tests {
         assert_eq!(resolved(&target), None);
         assert!(!view.shows(&target) && may_write(&target, &places).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_read_takes_an_offset_and_a_limit_of_any_size() {
+        let dir = folder_in(&std::env::temp_dir());
+        let part = |offset: f64, limit: Option<f64>| read(&dir, &View::default(), &serde_json::json!({"file_path": "notes.md", "offset": offset, "limit": limit}), 0, 0).unwrap();
+        let rest = part(2.0, Some(1e30));
+        assert!(rest.contains("\n2: two\n3: three\n") && !rest.contains("1: one"), "{rest}");
+        for (offset, limit) in [(1e30, None), (1e30, Some(1.0)), (1e30, Some(1e30)), (4.0, Some(1e30))] {
+            assert!(part(offset, limit).contains("is past the end: the file has 3 lines"), "{offset} {limit:?}");
+        }
+        assert!(part(-5.0, Some(-5.0)).contains("\n1: one\n(lines 1-1 of 3."), "the first line at least");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
