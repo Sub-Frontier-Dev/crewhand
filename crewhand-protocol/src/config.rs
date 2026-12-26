@@ -310,6 +310,11 @@ pub struct Compaction {
     /// cache is empty after the pause, and a small history is cheaper to read than a large one.
     #[serde(default)]
     pub end_above_tokens: Option<u64>,
+    /// At the start of a turn of a session that goes on, a history of more tokens is compacted
+    /// before the new message. Set it for a turn that follows a long pause and brings a new job,
+    /// so that the summary is not made in the middle of that job.
+    #[serde(default)]
+    pub start_above_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

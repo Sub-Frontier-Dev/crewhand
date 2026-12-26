@@ -393,13 +393,26 @@ impl Agent {
     /// while the server still holds its prompt cache. The answer is given already, so a failure
     /// only warns.
     async fn compact_at_end(&mut self) {
-        let Some(above) = self.shared.config.model(&self.choice.model).compaction.and_then(|c| c.end_above_tokens) else { return };
+        let above = self.shared.config.model(&self.choice.model).compaction.and_then(|c| c.end_above_tokens);
+        self.compact_between_turns(above, "at the end of the turn failed, so the next turn starts from the whole history").await;
+    }
+
+    /// A history above `start_above_tokens` of the model is compacted before the message of a new
+    /// turn, so that the summary does not replace the reasoning of that turn while it runs. The
+    /// turn can run on the whole history, so a failure only warns.
+    async fn compact_at_start(&mut self) {
+        let above = self.shared.config.model(&self.choice.model).compaction.and_then(|c| c.start_above_tokens);
+        self.compact_between_turns(above, "at the start of the turn failed, so the turn starts from the whole history").await;
+    }
+
+    async fn compact_between_turns(&mut self, above: Option<u64>, failure: &str) {
+        let Some(above) = above else { return };
         let error = match self.compact_above(false, Some(above)).await {
             Ok(()) => return,
             Err(Stop::Failed(e)) => format!("{e:#}"),
             Err(Stop::Malformed(text)) => text,
         };
-        eprintln!("crewhand: the compaction at the end of the turn failed, so the next turn starts from the whole history: {error}");
+        eprintln!("crewhand: the compaction {failure}: {error}");
     }
 
     fn request_tools(&self) -> Vec<Value> {
@@ -409,6 +422,7 @@ impl Agent {
     pub(crate) async fn run_turn(&mut self, input: Option<String>) -> Result<String, Stop> {
         self.turn += 1;
         self.session.turn_start(self.turn);
+        self.compact_at_start().await;
         if let Some(text) = input {
             self.push_user(text, Source::User);
         }

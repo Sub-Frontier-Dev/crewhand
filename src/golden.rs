@@ -384,7 +384,7 @@ fn continue_on(c: &mut Config, _: &Env) {
 
 fn small_window(c: &mut Config, _: &Env) {
     c.models[0].context_window = 10_000;
-    c.models[0].compaction = Some(Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: None });
+    c.models[0].compaction = Some(Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: None, start_above_tokens: None });
 }
 
 fn helpers(c: &mut Config, _: &Env) {

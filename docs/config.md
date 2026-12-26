@@ -107,6 +107,7 @@ What crewhand knows about each model. A model that is not listed gets a window o
 | `compaction.headroom_tokens` | an eighth of the window, from 6144 to 65536 | Tokens that stay free below the window, besides the answer. |
 | `compaction.summary_max_tokens` | 8192 | The most tokens of a summary. |
 | `compaction.end_above_tokens` | none | At the end of a turn, a longer history is compacted at once, while the server still has its prompt cache. Set it for a turn that a long pause follows. |
+| `compaction.start_above_tokens` | none | At the start of a turn of a session that goes on, a longer history is compacted before the new message. Set it for a turn that follows a long pause and brings a new job. |
 | `reasoning_history` | `keep` | `keep` sends the reasoning of earlier answers back. `drop` leaves it out. The session records it either way. |
 | `reasoning_field` | the field that the server used | The field that carries the reasoning back: `reasoning_content`, `reasoning` or `reasoning_text`. Or `thinking`, for a server that sends and takes the reasoning as parts of type `thinking` in the content of a message. An endpoint with the wire format `mistral` takes only `thinking`. A list, such as `[reasoning_content, reasoning]`, sends the reasoning in each of its fields. See below. |
 | `endpoint` | the main endpoint | The `name` of one of `endpoints`. |
