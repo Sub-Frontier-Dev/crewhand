@@ -6,7 +6,6 @@
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
-use futures_util::StreamExt;
 use serde_json::Value;
 
 pub(crate) use crewhand_protocol::Why;
@@ -172,7 +171,7 @@ async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Re
         request = request.header(name, value);
     }
     let idle = Duration::from_millis(endpoint.idle_timeout_ms.max(1000));
-    let response = match tokio::time::timeout(idle, request.send()).await {
+    let mut response = match tokio::time::timeout(idle, request.send()).await {
         Err(_) => return Err(Failure::Passing(anyhow!("the model server sent no answer for {} s", idle.as_secs()), None)),
         Ok(Err(e)) => return Err(Failure::Passing(anyhow!("cannot reach the model server: {e}"), None)),
         Ok(Ok(r)) => r,
@@ -180,7 +179,10 @@ async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Re
     let status = response.status();
     if !status.is_success() {
         let wait = server_wait(response.headers(), SystemTime::now());
-        let text = response.text().await.unwrap_or_default();
+        // The status alone decides the kind of the failure, so a body that stops early gives the words that came.
+        let mut body = Vec::new();
+        while let Ok(true) = more(&mut response, idle, &mut body).await {}
+        let text = String::from_utf8_lossy(&body);
         let error = anyhow!("the model server answered {status}: {}", text.chars().take(EXCERPT_CHARS).collect::<String>());
         let answered = Answered { status: status.as_u16(), message: server_message(&text), wait };
         return Err(match classify(answered.status, wait.is_some()) {
@@ -195,7 +197,9 @@ async fn once(client: &reqwest::Client, endpoint: &Endpoint, body: &Value) -> Re
     let mut reply = if streamed {
         read_stream(response, collector, idle).await?
     } else {
-        let whole: Lenient<Chunk> = response.json().await.map_err(|e| Failure::Passing(anyhow!("a broken answer of the model server: {e}"), None))?;
+        let mut body = Vec::new();
+        while more(&mut response, idle, &mut body).await? {}
+        let whole: Lenient<Chunk> = serde_json::from_slice(&body).map_err(|e| Failure::Passing(anyhow!("a broken answer of the model server: {e}"), None))?;
         collector.add(whole.0.unwrap_or_default()).map_err(broken)?;
         ended(true, collector.finish())?
     };
@@ -228,20 +232,27 @@ fn broken(why: crate::wire::Broken) -> Failure {
     Failure::Passing(anyhow!("the model server sent a broken answer: {why}"), None)
 }
 
+/// Adds the next bytes of the body of an answer to `body`, and says whether any came. It is the one
+/// reader of a body, so each kind of answer has the limit: a body that stays quiet for `idle` or
+/// breaks is a failure that can pass.
+async fn more(response: &mut reqwest::Response, idle: Duration, body: &mut Vec<u8>) -> Result<bool, Failure> {
+    match tokio::time::timeout(idle, response.chunk()).await {
+        Err(_elapsed) => Err(Failure::Passing(anyhow!("the stream of the model server was quiet for {} s", idle.as_secs()), None)),
+        Ok(Err(e)) => Err(Failure::Passing(anyhow!("the stream of the model server broke: {e}"), None)),
+        Ok(Ok(None)) => Ok(false),
+        Ok(Ok(Some(bytes))) => {
+            body.extend_from_slice(&bytes);
+            Ok(true)
+        }
+    }
+}
+
 /// Reads the event stream of an answer into one reply. A stream that stays quiet for `idle`,
 /// breaks, sends an error, ends in the middle of the answer or ends without one is a failure that can pass.
-async fn read_stream(response: reqwest::Response, mut collector: Collector, idle: Duration) -> Result<Reply, Failure> {
-    let mut stream = response.bytes_stream();
+async fn read_stream(mut response: reqwest::Response, mut collector: Collector, idle: Duration) -> Result<Reply, Failure> {
     let mut pending: Vec<u8> = Vec::new();
     let mut done = false;
-    while !done {
-        let chunk = match tokio::time::timeout(idle, stream.next()).await {
-            Err(_) => return Err(Failure::Passing(anyhow!("the stream of the model server was quiet for {} s", idle.as_secs()), None)),
-            Ok(None) => break,
-            Ok(Some(Err(e))) => return Err(Failure::Passing(anyhow!("the stream of the model server broke: {e}"), None)),
-            Ok(Some(Ok(bytes))) => bytes,
-        };
-        pending.extend_from_slice(&chunk);
+    while !done && more(&mut response, idle, &mut pending).await? {
         while let Some(end) = pending.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = pending.drain(..=end).collect();
             let line = String::from_utf8_lossy(&line);
@@ -398,6 +409,61 @@ mod tests {
     }
 
     const OK: &str = r#"{"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}"#;
+
+    /// A server that sends `answer` to each request and then keeps the connection open without
+    /// another byte.
+    async fn stalled(answer: String) -> Endpoint {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0u8; 65536];
+                #[expect(clippy::let_underscore_must_use, reason = "the test server answers the same whatever the request holds")]
+                let _ = socket.read(&mut buffer).await;
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                held.push(socket);
+            }
+        });
+        Endpoint { name: "paid".into(), base_url, idle_timeout_ms: 1000, retry: crate::config::Retry { max: 0, ..Default::default() }, ..Endpoint::default() }
+    }
+
+    #[tokio::test]
+    async fn an_answer_whose_body_stops_in_the_middle_ends_the_try_after_the_idle_time() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let begun = |status: &str, kind: &str, body: &str| format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: 5000\r\n\r\n{body}");
+        let cases = [
+            (begun("200 OK", "application/json", "{\"choices\": ["), Some((Why::NoService, None, "the stream of the model server was quiet for 1 s"))),
+            (begun("200 OK", "application/json", ""), Some((Why::NoService, None, "the stream of the model server was quiet for 1 s"))),
+            (begun("200 OK", "text/event-stream", "data: {}\n\n"), Some((Why::NoService, None, "the stream of the model server was quiet for 1 s"))),
+            // The status of an error answer is known, so it decides, with the words that came.
+            (begun("500 Down", "text/plain", "out of mem"), Some((Why::NoService, Some(500), "out of mem"))),
+            (begun("402 Payment Required", "text/plain", ""), Some((Why::Refused, Some(402), ""))),
+            (begun("400 Bad Request", "text/plain", "no such model"), None),
+        ];
+        let tries = cases.map(|(answer, want)| {
+            let client = &client;
+            async move {
+                let endpoint = stalled(answer.clone()).await;
+                let body = json!({});
+                let error =
+                    tokio::time::timeout(Duration::from_secs(5), complete(client, &endpoint, &body)).await.unwrap_or_else(|_| panic!("the try did not end: {answer}")).unwrap_err();
+                assert_eq!(unserved(&error).map(|u| (u.why, u.http_status, u.message.as_str())), want, "{error}");
+            }
+        });
+        futures_util::future::join_all(tries).await;
+        // A connection that closes in the middle of a body has the same kinds.
+        for (status, body, want) in
+            [("200 OK", "{\"choices\": [", Some((Why::NoService, None))), ("500 Down", "out of mem", Some((Why::NoService, Some(500)))), ("400 Bad Request", "no such model", None)]
+        {
+            let (mut endpoint, _) = server(vec![begun(status, "application/json", body)]).await;
+            endpoint.retry.max = 0;
+            let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+            assert_eq!(unserved(&error).map(|u| (u.why, u.http_status)), want, "{error}");
+            assert!(status.starts_with("200") || error.to_string().contains(body), "the words that came: {error}");
+        }
+    }
 
     #[tokio::test]
     async fn an_answer_with_a_tool_call_past_the_limit_fails_the_try_and_the_next_try_can_serve() {
