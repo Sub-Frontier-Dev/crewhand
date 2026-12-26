@@ -608,7 +608,7 @@ mod tests {
     #[tokio::test]
     async fn a_slow_command_becomes_a_job_with_a_notice() {
         let (jobs, mut rx) = new_jobs(store(KEEP, 1 << 20));
-        let job = jobs.start(&["bash".into(), "-c".into(), "sleep 1; echo late".into()], &std::env::temp_dir(), "slow").unwrap();
+        let job = jobs.start(&["bash".into(), "-c".into(), "sleep 0.4; echo late".into()], &std::env::temp_dir(), "slow").unwrap();
         assert!(job.wait(Duration::from_millis(100)).await.is_none());
         job.background.store(true, Ordering::SeqCst);
         let notice = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();

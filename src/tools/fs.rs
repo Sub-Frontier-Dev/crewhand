@@ -583,7 +583,7 @@ mod tests {
     fn the_view_of_a_sandbox_shows_the_folders_that_its_commands_see_as_tmp() {
         let root = folder();
         let home = root.join("home");
-        let (room, other) = (home.join(".cache/scratchcrew/rooms/w-1"), home.join(".cache/scratchcrew/rooms/w-2"));
+        let (room, other) = (home.join(".cache/rooms/w-1"), home.join(".cache/rooms/w-2"));
         for place in [room.join("tmp/crewhand-out"), room.join("var-tmp"), other.join("tmp"), home.join(".ssh")] {
             std::fs::create_dir_all(&place).unwrap();
         }

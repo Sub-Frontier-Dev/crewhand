@@ -610,21 +610,28 @@ async fn a_command_without_a_sandbox_did_not_run() {
 
 #[tokio::test]
 async fn file_tools_of_one_answer_overlap_and_leave_the_runtime_free() {
-    let slow = |_: Value| -> anyhow::Result<()> {
-        std::thread::sleep(Duration::from_millis(400));
-        Ok(())
+    // Two tools and a timer of the runtime: each tool goes on only when all three arrived.
+    let arrived = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tool = |arrived: Arc<std::sync::atomic::AtomicUsize>| {
+        move |_: Value| {
+            arrived.fetch_add(1, Ordering::SeqCst);
+            for _ in 0..1000 {
+                if arrived.load(Ordering::SeqCst) == 3 {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(anyhow::anyhow!("the other tool or the timer waited for this tool"))
+        }
     };
-    let started = Instant::now();
-    let ticker = tokio::spawn(async {
-        // The runtime keeps running timers while the tools read.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        Instant::now()
-    });
+    let timer = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        arrived.fetch_add(1, Ordering::SeqCst);
+    };
     let none = json!({});
-    let (a, b) = tokio::join!(super::dispatch::blocking(slow, &none), super::dispatch::blocking(slow, &none));
-    assert!(a.is_ok() && b.is_ok());
-    assert!(started.elapsed() < Duration::from_millis(750), "the two calls ran one after the other: {:?}", started.elapsed());
-    assert!(ticker.await.unwrap().duration_since(started) < Duration::from_millis(300), "a timer waited for the file tools");
+    let (a, b, ()) = tokio::join!(super::dispatch::blocking(tool(arrived.clone()), &none), super::dispatch::blocking(tool(arrived.clone()), &none), timer);
+    a.unwrap();
+    b.unwrap();
 }
 
 /// Six steps with 4000 characters of reasoning each, then the end. The prompt tokens are the bytes

@@ -258,6 +258,17 @@ mod tests {
         run_blocking(command, limit, most).unwrap()
     }
 
+    /// True once none of these processes runs any more, and false after 10 s.
+    fn all_end(pids: &[String]) -> bool {
+        (0..200).any(|_| {
+            let ended = !pids.iter().any(|pid| std::path::Path::new("/proc").join(pid).exists());
+            if !ended {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            ended
+        })
+    }
+
     #[test]
     fn a_blocking_run_gives_the_output_and_ends_each_child_that_does_not_end_in_time() {
         let long = Duration::from_secs(20);
@@ -275,14 +286,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10), "each run ends at its limit");
         let pids: Vec<String> = std::fs::read_to_string(&pids).unwrap().lines().map(String::from).collect();
         assert_eq!(pids.len(), 5);
-        let alive = |pid: &String| std::path::Path::new("/proc").join(pid).exists();
-        for _ in 0..200 {
-            if !pids.iter().any(alive) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!pids.iter().any(alive), "each process of a run that timed out is gone");
+        assert!(all_end(&pids), "each process of a run that timed out is gone");
     }
 
     #[test]
@@ -297,8 +301,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_child_keeps_printing_past_the_cap_and_the_run_keeps_the_cap() {
-        // 64 MB on stdout and 1 MB on stderr, far more than the cap and than a pipe holds.
-        let script = "head -c 67108864 /dev/zero | tr '\\0' x; head -c 1048576 /dev/zero | tr '\\0' y >&2; exit 4";
+        // 4 MB on stdout and 1 MB on stderr, far more than the cap and than a pipe holds.
+        let script = "head -c 4194304 /dev/zero | tr '\\0' x; head -c 1048576 /dev/zero | tr '\\0' y >&2; exit 4";
         let out = run(shell(script), None, Duration::from_secs(60), 1000).await.unwrap();
         assert_eq!((out.code, out.cut, out.timed_out), (Some(4), true, false));
         assert_eq!((out.stdout.len(), out.stderr.len()), (1000, 1000));
@@ -310,14 +314,12 @@ mod tests {
     async fn the_limit_stops_the_whole_group() {
         let dir = crate::testing::Folder::new();
         let marker = dir.join("pid");
-        // The grandchild writes its pid, then would run on after its parent is stopped.
-        let script = format!("bash -c 'echo $$ > {}; sleep 30' & wait", marker.display());
+        // The grandchild writes its pid, then would run on after its parent is stopped. It leaves a
+        // word when it gets the signal to end, which comes before the one that no process can catch.
+        let script = format!("bash -c 'trap \"echo term > {0}.term; exit\" TERM; echo $$ > {0}; sleep 30 & wait' & wait", marker.display());
         let out = run(shell(&script), None, Duration::from_millis(800), 1 << 20).await.unwrap();
         assert!(out.timed_out);
-        std::thread::sleep(Duration::from_millis(300));
-        let pid: i32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
-        // SAFETY: signal 0 only checks that the process exists. It sends nothing.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        assert!(!alive, "the grandchild {pid} still runs");
+        assert!(all_end(&[std::fs::read_to_string(&marker).unwrap().trim().to_string()]), "the grandchild still runs");
+        assert_eq!(std::fs::read_to_string(dir.join("pid.term")).unwrap_or_default().trim(), "term", "the group gets the chance to end by itself");
     }
 }
