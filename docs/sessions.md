@@ -6,7 +6,7 @@ Other programs read these files, such as scratchcrew, so a field must not change
 
 ## The file
 
-Each record is one line of JSON, compressed as a zstd frame of its own. The frames of a file decode as one text, so `zstd -dc FILE` shows all records, and a reader sees each record as soon as it is written. A frame that a crash cut off ends the text, and the records before it stay.
+Each record is one line of JSON, compressed as a zstd frame of its own. The frames of a file decode as one text, so `zstd -dc FILE` shows all records, and a reader sees each record as soon as it is written. A crash can cut off the last frame. The records before it stay. When the session goes on, crewhand first removes the part of the frame, so that `zstd -dc FILE` also shows the records that come later. A file of an earlier version can hold a broken frame in the middle. crewhand skips it and reads the records behind it, but `zstd -dc` stops there. Only one process at a time may write to a session, so do not resume it while its worker still runs.
 
 Each record is `{"type": KIND, "seq": N, "time": MS, "data": {...}}`. The first line is the head of the session: `{"type": "session", "version": 4, "id": ..., "createdAt": ..., "cwd": ..., "isSeeded": false, "delegationDepth": 0 or 1}`. The head of the session of a worker also holds `"labels": {NAME: TEXT, ...}` if the config sets `sessions.labels`.
 

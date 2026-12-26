@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -31,6 +31,8 @@ pub(crate) fn now_ms() -> u64 {
 pub(crate) struct Session {
     pub id: String,
     file: File,
+    /// The size of the file up to the end of its last whole record.
+    len: u64,
     seq: u64,
 }
 
@@ -58,7 +60,7 @@ impl Session {
         let dir = sessions.join(&id);
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot make the session folder {}", dir.display()))?;
         let file = OpenOptions::new().create(true).append(true).open(dir.join(FILE))?;
-        let mut session = Session { id: id.clone(), file, seq: 0 };
+        let mut session = Session { id: id.clone(), file, len: 0, seq: 0 };
         let head = Head {
             kind: HeadKind::Session,
             version: record::VERSION,
@@ -73,13 +75,22 @@ impl Session {
         Ok(session)
     }
 
+    /// Continues a session. A part of a record at the end of the file goes, because a program that
+    /// reads all frames as one stream would stop there and miss each record behind it.
     pub(crate) fn open(sessions: &Path, id: &str) -> Result<(Session, Replay)> {
-        let dir = sessions.join(id);
-        let path = dir.join(FILE);
-        let text = read_text(&path).with_context(|| format!("no session {id} in {}", sessions.display()))?;
-        let replay = Replay::of(&text);
-        let file = OpenOptions::new().append(true).open(&path)?;
-        Ok((Session { id: id.to_string(), file, seq: replay.next_seq }, replay))
+        let path = sessions.join(id).join(FILE);
+        let bytes = std::fs::read(&path).with_context(|| format!("no session {id} in {}", sessions.display()))?;
+        let whole = whole_records(&bytes);
+        if whole.end == 0 {
+            bail!("the session file {} holds no whole record", path.display());
+        }
+        let file = OpenOptions::new().append(true).open(&path).with_context(|| format!("cannot open the session file {}", path.display()))?;
+        if whole.end < bytes.len() {
+            eprintln!("crewhand: the last record of the session {id} was cut off, so the session goes on without it");
+            file.set_len(whole.end as u64).with_context(|| format!("cannot cut the session file {}", path.display()))?;
+        }
+        let replay = Replay::of(&whole.text);
+        Ok((Session { id: id.to_string(), file, len: whole.end as u64, seq: replay.next_seq }, replay))
     }
 
     fn line(&mut self, value: &impl Serialize) -> Result<()> {
@@ -88,7 +99,8 @@ impl Session {
         let mut text = serde_json::to_string(&serde_json::to_value(value)?)?;
         text.push('\n');
         // One frame and one write for each record, so a reader never sees half of two records.
-        self.file.write_all(&zstd::bulk::compress(text.as_bytes(), 1)?)?;
+        let frame = zstd::bulk::compress(text.as_bytes(), 1)?;
+        self.len = append(&mut self.file, self.len, &frame, |file, len| file.set_len(len))?;
         Ok(())
     }
 
@@ -104,16 +116,58 @@ impl Session {
     }
 }
 
-/// The text of a session file. A frame that a crash cut off ends the text, and the records before
-/// it stay.
+/// Adds a frame to a file of the size `len` and gives the new size. A full disk can take a part of the
+/// frame, and the next record must not stand behind it, so `cut` then sets the file back to `len`.
+fn append<W: Write>(file: &mut W, len: u64, frame: &[u8], cut: impl FnOnce(&mut W, u64) -> std::io::Result<()>) -> Result<u64> {
+    if let Err(e) = file.write_all(frame) {
+        cut(file, len).with_context(|| format!("cannot take back a part of a record after the error: {e}"))?;
+        return Err(e.into());
+    }
+    Ok(len + frame.len() as u64)
+}
+
+/// The records of a session file that are whole.
+struct WholeRecords {
+    text: String,
+    /// Where the last one ends in the file.
+    end: usize,
+}
+
+/// Reads the frames one by one. A frame that a crash cut off is left out, and the reading goes on
+/// at the next start of a frame.
+fn whole_records(bytes: &[u8]) -> WholeRecords {
+    let (mut text, mut end, mut at) = (Vec::new(), 0, 0);
+    while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
+        let frame = zstd::zstd_safe::find_frame_compressed_size(rest).ok().and_then(|size| rest.get(..size)).filter(|frame| !borrows(frame, rest));
+        if let Some((size, record)) = frame.and_then(|frame| Some((frame.len(), zstd::stream::decode_all(frame).ok()?))) {
+            text.extend_from_slice(&record);
+            at += size;
+            end = at;
+        } else if let Some(next) = rest.windows(FRAME_START.len()).skip(1).position(|start| start == FRAME_START) {
+            at += next + 1;
+        } else {
+            break;
+        }
+    }
+    WholeRecords { text: String::from_utf8_lossy(&text).into_owned(), end }
+}
+
+/// Whether the frame at the start of `rest` was cut off and took its missing bytes from the frames
+/// behind it. A frame of a session has no checksum, so zstd reads such a mix without an error. Its
+/// end then lies inside another frame: a start of a frame stands in it, and none behind it.
+fn borrows(frame: &[u8], rest: &[u8]) -> bool {
+    let behind = rest.get(frame.len()..).unwrap_or_default();
+    let starts_inside = || rest.windows(FRAME_START.len()).take(frame.len()).skip(1).any(|start| start == FRAME_START);
+    !behind.is_empty() && !behind.starts_with(&FRAME_START) && starts_inside()
+}
+
+/// The magic number of a zstd frame, as RFC 8878 gives it.
+const FRAME_START: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+/// The text of a session file, for the tests.
+#[cfg(test)]
 pub(crate) fn read_text(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let file = File::open(path)?;
-    let mut decoder = zstd::stream::read::Decoder::new(file)?;
-    let mut bytes = Vec::new();
-    #[expect(clippy::let_underscore_must_use, reason = "a file that ends inside a record still gives the records in front of it")]
-    let _ = decoder.read_to_end(&mut bytes);
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(whole_records(&std::fs::read(path)?).text)
 }
 
 fn tokens(usage: &Usage) -> Tokens {
@@ -310,9 +364,10 @@ impl Replay {
                 self.history.push(held(assistant_message(assistant.message.content, assistant.reasoning_field)));
             }
             Record::ToolResult(result) => match result.replaces {
-                // A pruned result takes the place of the full one.
+                // A pruned result takes the place of the full one. A number can stand twice in a
+                // file with a broken record, and the prune means the newer one.
                 Some(old) => {
-                    if let Some(Held { message: Message::Tool { text, .. }, .. }) = self.history.iter_mut().find(|h| h.seq == old) {
+                    if let Some(Held { message: Message::Tool { text, .. }, .. }) = self.history.iter_mut().rev().find(|h| h.seq == old) {
                         *text = result.message.content.text();
                     }
                 }
@@ -515,13 +570,146 @@ mod tests {
         let text = read_text(&path).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("<!-- mark -->"));
-        // A frame cut off by a crash.
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes.extend_from_slice(&zstd::bulk::compress(b"{\"type\":\"x\"}\n", 1).unwrap()[..6]);
-        std::fs::write(&path, bytes).unwrap();
-        assert_eq!(read_text(&path).unwrap().lines().count(), 2);
-        let (_, replay) = Session::open(&root, &s.id).unwrap();
-        assert_eq!(replay.history.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The texts of the user in a session.
+    fn said(replay: &Replay) -> Vec<String> {
+        replay.history.iter().map(|held| held.message.json()["content"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_session_goes_on_behind_a_record_that_was_cut_off_and_loses_none_after_it() {
+        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let long = format!("{{\"type\":\"user/message\",\"text\":\"{}\"}}\n", (0..400).map(|n| n.to_string()).collect::<String>());
+        let frame = zstd::bulk::compress(long.as_bytes(), 1).unwrap();
+        // Cut inside the magic number, the head of the frame, its content, and one byte before its end.
+        for cut in [1, 3, 6, frame.len() / 2, frame.len() - 1] {
+            let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+            s.user_message("before", Source::User);
+            let path = root.join(&s.id).join(FILE);
+            let whole = std::fs::read(&path).unwrap();
+            std::fs::write(&path, [whole.as_slice(), &frame[..cut]].concat()).unwrap();
+            assert_eq!(read_text(&path).unwrap().lines().count(), 2, "cut at {cut}");
+            let (mut again, replay) = Session::open(&root, &s.id).unwrap();
+            assert_eq!(said(&replay), ["before"], "cut at {cut}");
+            assert_eq!(std::fs::read(&path).unwrap(), whole, "only the part of a record goes, cut at {cut}");
+            again.user_message("after", Source::User);
+            again.user_message("last", Source::User);
+            // As another program reads the file: all frames as one stream.
+            let stream = zstd::stream::decode_all(File::open(&path).unwrap()).unwrap();
+            assert_eq!(String::from_utf8(stream).unwrap().lines().count(), 4, "cut at {cut}");
+            assert_eq!(said(&Session::open(&root, &s.id).unwrap().1), ["before", "after", "last"], "cut at {cut}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_broken_record_in_the_middle_of_a_file_hides_none_behind_it() {
+        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+        let path = root.join(&s.id).join(FILE);
+        let mut frame = |write: &dyn Fn(&mut Session)| {
+            let before = std::fs::read(&path).unwrap().len();
+            write(&mut s);
+            std::fs::read(&path).unwrap().split_off(before)
+        };
+        let before = [
+            std::fs::read(&path).unwrap(),
+            frame(&|s| {
+                s.user_message("before", Source::User);
+            }),
+        ]
+        .concat();
+        // zstd keeps a short record as it is and packs a long one, and the two break in different ways.
+        let torn = [
+            frame(&|s| s.turn_start(1)),
+            frame(&|s| {
+                s.user_message(&"torn ".repeat(200), Source::User);
+            }),
+        ];
+        let behind = [
+            frame(&|s| s.turn_start(2)),
+            frame(&|s| {
+                s.user_message("after", Source::User);
+            }),
+            frame(&|s| {
+                s.user_message("last", Source::User);
+            }),
+        ]
+        .concat();
+        for (record, cut) in torn.iter().flat_map(|record| (1..record.len()).map(move |cut| (record, cut))) {
+            let bytes = [before.as_slice(), &record[..cut], &behind].concat();
+            std::fs::write(&path, &bytes).unwrap();
+            let (_, replay) = Session::open(&root, &s.id).unwrap();
+            assert_eq!(said(&replay), ["before", "after", "last"], "cut at {cut} of {}", record.len());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "a file that ends with a whole record stays as it is");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_part_of_its_record() {
+        /// A disk with room for a number of bytes.
+        struct Disk {
+            bytes: Vec<u8>,
+            room: usize,
+        }
+        impl Write for Disk {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let taken = bytes.len().min(self.room - self.bytes.len());
+                if taken == 0 {
+                    return Err(std::io::ErrorKind::StorageFull.into());
+                }
+                self.bytes.extend_from_slice(&bytes[..taken]);
+                Ok(taken)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let cut = |disk: &mut Disk, len: u64| {
+            disk.bytes.truncate(usize::try_from(len).unwrap());
+            Ok(())
+        };
+        let mut disk = Disk { bytes: Vec::new(), room: 10 };
+        let len = append(&mut disk, 0, b"first", cut).unwrap();
+        assert_eq!(len, 5);
+        for frame in ["too long", "123456"] {
+            assert!(append(&mut disk, len, frame.as_bytes(), cut).is_err());
+            assert_eq!(disk.bytes, b"first");
+        }
+        assert_eq!(append(&mut disk, len, b"other", cut).unwrap(), 10);
+        assert_eq!(disk.bytes, b"firstother");
+        let error = append(&mut disk, 10, b"x", |_, _| Err(std::io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert!(format!("{error:#}").contains("cannot take back a part of a record"), "{error:#}");
+    }
+
+    #[test]
+    fn a_session_knows_the_size_of_its_file() {
+        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
+        let size = |s: &Session| std::fs::metadata(root.join(&s.id).join(FILE)).unwrap().len();
+        assert_eq!(s.len, size(&s));
+        s.user_message("a", Source::User);
+        assert_eq!(s.len, size(&s));
+        let (mut again, _) = Session::open(&root, &s.id).unwrap();
+        again.user_message("b", Source::User);
+        assert_eq!(again.len, size(&again));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_without_one_whole_record_is_no_session_and_stays() {
+        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join("s")).unwrap();
+        let path = root.join("s").join(FILE);
+        for bytes in [b"".as_slice(), b"no session at all", &FRAME_START] {
+            std::fs::write(&path, bytes).unwrap();
+            let error = Session::open(&root, "s").map(|_| ()).unwrap_err();
+            assert!(format!("{error:#}").contains("holds no whole record"), "{error:#}");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -642,6 +830,18 @@ mod tests {
         let texts: Vec<Value> = replay.history.iter().map(|h| h.message.json()["content"].clone()).collect();
         assert_eq!(texts, [json!("one text"), json!("a")], "a text as one piece counts, and a part of an unknown kind loses only itself");
         assert_eq!(replay.next_seq, 10, "the number of a record counts also when the record does not");
+    }
+
+    #[test]
+    fn a_shorter_result_replaces_the_newer_of_two_records_with_one_number() {
+        let result = |call: &str, text: &str, replaces: Option<u64>| {
+            json!({"type": "tool/result", "seq": 2 + replaces.map_or(0, |_| 1), "data": {"replaces": replaces, "message": {"toolCallId": call, "content": [{"type": "text", "text": text}]}}}).to_string()
+        };
+        let calls = r#"{"type":"assistant/message","seq":1,"data":{"message":{"content":[{"type":"tool-call","id":"a","name":"read","arguments":"{}"},{"type":"tool-call","id":"b","name":"read","arguments":"{}"}]}}}"#;
+        let lines = [calls.to_string(), result("a", "first", None), result("b", "second", None), result("b", "short", Some(2))];
+        let replay = Replay::of(&lines.join("\n"));
+        let texts: Vec<Value> = replay.history.iter().map(|h| h.message.json()).filter(|m| m["role"] == "tool").map(|m| m["content"].clone()).collect();
+        assert_eq!(texts, [json!("first"), json!("short")]);
     }
 
     #[test]
