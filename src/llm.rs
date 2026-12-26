@@ -252,7 +252,13 @@ async fn more(response: &mut reqwest::Response, idle: Duration, body: &mut Vec<u
 async fn read_stream(mut response: reqwest::Response, mut collector: Collector, idle: Duration) -> Result<Reply, Failure> {
     let mut pending: Vec<u8> = Vec::new();
     let mut done = false;
-    while !done && more(&mut response, idle, &mut pending).await? {
+    let mut open = true;
+    while !done && open {
+        open = more(&mut response, idle, &mut pending).await?;
+        if !open {
+            // The end of the stream ends its last line too.
+            pending.push(b'\n');
+        }
         while let Some(end) = pending.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = pending.drain(..=end).collect();
             let line = String::from_utf8_lossy(&line);
@@ -605,6 +611,16 @@ mod tests {
         let (endpoint, _) = server(vec![always.clone(), always.clone(), always]).await;
         let error = complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string();
         assert!(error.contains("content filter") && error.contains("after 3 tries"), "a filter that stops each try fails the request, and no cut answer goes on: {error}");
+        // The last line of a stream counts without a line break, whatever sign of the end it holds.
+        let unbroken = [
+            ("data: {\"choices\": [{\"delta\": {\"content\": \"a\"}, \"finish_reason\": \"stop\"}]}", "a"),
+            ("data: {\"choices\": [{\"delta\": {\"content\": \"b\"}}]}\n\ndata: [DONE]", "b"),
+            ("data: {\"choices\": [{\"delta\": {\"content\": \"c\"}}]}\r\n\r\ndata: {\"choices\": [{\"delta\": {\"content\": \"d\"}, \"finish_reason\": \"stop\"}]}\r", "cd"),
+        ];
+        for (stream, text) in unbroken {
+            let (endpoint, count) = server(vec![http("200 OK", "text/event-stream", stream), whole.clone()]).await;
+            assert_eq!((complete(&client, &endpoint, &json!({})).await.unwrap().text.as_str(), requests(&count)), (text, 1), "{stream}");
+        }
         // One sign of the end is enough: servers differ in which one they send.
         let marker_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"a\"}}]}\n\ndata: [DONE]\n\n");
         let reason_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"b\"}, \"finish_reason\": \"length\"}]}\n\n");
