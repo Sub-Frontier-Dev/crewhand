@@ -15,6 +15,7 @@ Runs one turn of a worker and exits. The task comes from standard input, or from
 | `--read-only` | Commands and file tools cannot change files. |
 | `--resume ID` | Continue the session ID. The input is the next message of the user. |
 | `--task FILE` | Read the task from a file. |
+| `-` | Names standard input as the source of the task. It changes nothing: without `--task`, the task comes from there anyway. |
 | `--output text\|json` | `text` (default): the final answer on standard output, errors on standard error. `json`: one JSON object on standard output. |
 
 With `--output json` the result looks like this:
