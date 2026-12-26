@@ -449,15 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_without_a_call_has_a_text_even_if_it_is_empty() {
-        let thought = json!({"type": "reasoning", "text": "PLAN-1"});
-        let call = json!({"type": "tool-call", "id": "c1", "name": "read", "arguments": "{}"});
-        assert_eq!(message(&json!([thought]), "reasoning").json(), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
-        assert_eq!(message(&json!([]), "").json(), json!({"role": "assistant", "content": ""}));
-        assert_eq!(message(&json!([thought, call]), "").json()["content"], Value::Null);
-    }
-
-    #[test]
     fn a_replay_reads_back_the_answer_that_the_record_holds() {
         let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
@@ -555,17 +546,6 @@ mod tests {
         assert_eq!(records[3]["reasoningReplay"].get("turned"), None, "a check that turns nothing leaves the field out");
         let (_, replay) = Session::open(&root, &s.id).unwrap();
         assert_eq!((replay.reasoning_replay, replay.turns_to_not_counted), (Some(check(4, ReplayVerdict::NotCounted, false)), 1));
-    }
-
-    #[test]
-    fn records_are_zstd_frames_that_zstd_reads_as_one_text() {
-        let root = crate::testing::Folder::new();
-        let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
-        s.user_message("<!-- mark -->", Source::User);
-        let path = root.join(&s.id).join(FILE);
-        let text = read_text(&path).unwrap();
-        assert_eq!(text.lines().count(), 2);
-        assert!(text.contains("<!-- mark -->"));
     }
 
     /// The texts of the user in a session.

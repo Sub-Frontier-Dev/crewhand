@@ -571,19 +571,12 @@ mod tests {
     fn edit_needs_one_match_unless_all() {
         let dir = folder();
         std::fs::write(dir.join("x.txt"), "a a").unwrap();
-        assert!(
-            edit(&dir, &Places { view: &View::default(), work: &dir, tmp: None, writable: true }, &json!({"file_path": "x.txt", "old_string": "a", "new_string": "b"})).is_err()
-        );
-        edit(
-            &dir,
-            &Places { view: &View::default(), work: &dir, tmp: None, writable: true },
-            &json!({"file_path": "x.txt", "old_string": "a", "new_string": "b", "replace_all": true}),
-        )
-        .unwrap();
+        let places = Places { view: &View::default(), work: &dir, tmp: None, writable: true };
+        let replace = |old: &str, all: Option<bool>| edit(&dir, &places, &json!({"file_path": "x.txt", "old_string": old, "new_string": "b", "replace_all": all}));
+        assert!(replace("a", None).is_err() && replace("a", Some(false)).is_err());
+        replace("a", Some(true)).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("x.txt")).unwrap(), "b b");
-        assert!(
-            edit(&dir, &Places { view: &View::default(), work: &dir, tmp: None, writable: true }, &json!({"file_path": "x.txt", "old_string": "zzz", "new_string": "b"})).is_err()
-        );
+        assert!(replace("zzz", None).is_err());
     }
 
     #[test]

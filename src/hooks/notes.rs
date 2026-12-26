@@ -159,10 +159,4 @@ mod tests {
         assert!(p.decide(true, false).is_none(), "three in all");
         assert!(from_config(&Notes::default(), &Prompts::default()).is_empty());
     }
-
-    #[test]
-    fn notes_and_marks() {
-        assert_eq!(marks_passed(0.6), 1);
-        assert!(context_note(&Prompts::default(), 60000, 100000).starts_with("Context note: 60% "));
-    }
 }

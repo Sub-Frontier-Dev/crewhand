@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 #[path = "../src/testing.rs"]
 #[expect(dead_code, reason = "these tests need a part of them")]
 mod testing;
-use testing::{Folder, Reply, http, script, serve, stream, tool_calls, tool_texts};
+use testing::{Folder, Response, http, script, serve, stream, tool_calls, tool_texts};
 
 type Bodies = Arc<Mutex<Vec<Value>>>;
 
@@ -23,7 +23,7 @@ async fn model(script: Vec<Value>) -> (String, Bodies) {
         let mut seen = seen.lock().unwrap();
         let step = seen.len();
         seen.push(request.body);
-        Reply::Send(answer(script.get(step).unwrap_or(&json!({"text": "out of script"})), step))
+        Response::Send(answer(script.get(step).unwrap_or(&json!({"text": "out of script"})), step))
     })
     .await;
     (url, bodies)
@@ -218,7 +218,7 @@ async fn a_refusal_for_reasons_of_the_account_ends_the_turn_with_5_and_names_wha
     let seen = requests.clone();
     let url = serve(move |_| {
         *seen.lock().unwrap() += 1;
-        Reply::Send(http("402 Payment Required", "application/json", "", r#"{"error":{"message":"Insufficient credits","code":402}}"#))
+        Response::Send(http("402 Payment Required", "application/json", "", r#"{"error":{"message":"Insufficient credits","code":402}}"#))
     })
     .await;
     let config = format!(
@@ -236,7 +236,7 @@ async fn a_refusal_for_reasons_of_the_account_ends_the_turn_with_5_and_names_wha
 async fn a_turn_past_its_time_limit_stops_with_124_and_keeps_its_session() {
     let root = run_folder();
     // A model server that takes the request and never answers.
-    let url = serve(|_| Reply::Hold(String::new())).await;
+    let url = serve(|_| Response::Hold(String::new())).await;
     let config =
         format!("endpoint: {{base_url: '{url}/v1'}}\nagent: {{model: m}}\nsessions: {{dir: '{root}/sessions'}}\nlimits: {{turn_timeout_secs: 1}}\n", root = root.display());
     let started = std::time::Instant::now();
@@ -256,11 +256,11 @@ async fn a_stop_by_a_signal_still_gives_a_json_outcome_with_the_session() {
     let first = std::sync::atomic::AtomicBool::new(true);
     let url = serve(move |_| {
         if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            return Reply::Send(answer(&json!({"calls": [["todo_write", {"todos": []}]]}), 0));
+            return Response::Send(answer(&json!({"calls": [["todo_write", {"todos": []}]]}), 0));
         }
         // The test may have stopped waiting for the request.
         asked_tx.send(()).ok();
-        Reply::Hold(String::new())
+        Response::Hold(String::new())
     })
     .await;
     let config = format!("endpoint: {{base_url: '{url}/v1'}}\nagent: {{model: m}}\nsessions: {{dir: '{}/sessions'}}\n", root.display());

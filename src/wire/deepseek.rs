@@ -31,31 +31,17 @@ pub(super) const FAMILY: Family = Family {
 mod tests {
     use serde_json::json;
 
-    use crate::config::{Endpoint, Model, ReasoningHistory};
-    use crate::wire::testing::{answer, body, conversation, effort, endpoint, own_table, read, read_a};
+    use crate::config::Model;
+    use crate::wire::testing::{answer, body, check_family, endpoint, read, read_a};
     use crate::wire::{Answer, Message, ReasoningForm, Wire};
 
     #[test]
-    fn a_conversation_goes_to_the_server_in_the_deepseek_form() {
-        let sent = body(&endpoint(Wire::DeepSeek), &Model::default(), Some("max"), &conversation());
-        let expected = json!({
-            "model": "m",
-            "stream": true,
-            "stream_options": {"include_usage": true},
-            "store": false,
-            "reasoning_effort": "max",
-            "messages": [
-                {"role": "system", "content": "Be brief."},
-                {"role": "user", "content": "Read a.txt."},
-                {"role": "assistant", "content": null, "reasoning": "I read it.",
-                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"file_path\": \"a.txt\"}"}}]},
-                {"role": "tool", "tool_call_id": "c1", "content": "1: hello"},
-                {"role": "assistant", "content": "It says hello.", "reasoning_content": "Done."},
-                {"role": "assistant", "content": "Yes.", "reasoning_content": "Sure."},
-            ],
-        });
-        assert_eq!(sent, expected, "each reasoning in the form that its answer marked, and reasoning_content for none");
+    fn a_conversation_and_the_settings_go_to_the_server_in_the_deepseek_form() {
+        check_family(Wire::DeepSeek, ["low", "low", "high", "max", "max"]);
+    }
 
+    #[test]
+    fn a_stream_of_deepseek_gives_the_answer_with_its_reasoning_and_its_usage() {
         let reply = read(&[
             json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "", "reasoning_content": "I read"}}]}),
             json!({"choices": [{"index": 0, "delta": {"content": null, "reasoning_content": " it."}}]}),
@@ -79,24 +65,5 @@ mod tests {
         let sent = body(&endpoint(Wire::DeepSeek), &Model::default(), None, &history);
         assert_eq!(sent["messages"][1], json!({"role": "assistant", "content": "One.", "reasoning_content": "Via the gateway."}));
         assert_eq!(sent["messages"][3], json!({"role": "assistant", "content": "Two.", "reasoning": "Via the router."}));
-    }
-
-    #[test]
-    fn the_settings_win_over_the_deepseek_defaults() {
-        let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::DeepSeek, &Model::default(), level));
-        assert_eq!(
-            words,
-            [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None],
-            "a level never gets a lower word"
-        );
-        assert_eq!(effort(Wire::DeepSeek, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
-        let named = Model { reasoning_field: Some(ReasoningForm::Reasoning.into()), ..Model::default() };
-        let sent = body(&endpoint(Wire::DeepSeek), &named, None, &conversation());
-        assert_eq!(sent["messages"][4], json!({"role": "assistant", "content": "It says hello.", "reasoning": "Done."}));
-        assert_eq!(sent["messages"][5], json!({"role": "assistant", "content": "Yes.", "reasoning": "Sure."}), "a named field wins over the marked form");
-        let dropped = Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() };
-        assert_eq!(body(&endpoint(Wire::DeepSeek), &dropped, None, &conversation())["messages"][5], json!({"role": "assistant", "content": "Yes."}));
-        let quiet = Endpoint { send_store: Some(false), ..endpoint(Wire::DeepSeek) };
-        assert!(body(&quiet, &Model::default(), None, &[]).get("store").is_none());
     }
 }

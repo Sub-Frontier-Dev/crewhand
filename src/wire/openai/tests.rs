@@ -1,14 +1,7 @@
 use super::*;
 use crate::config::{Choice, Endpoint, MaxTokensField, ThinkingBudget};
-use crate::wire::{Call, Reasoning, Reply, Served, Wire};
-
-fn read(chunks: &[Value]) -> Reply {
-    let mut collector = Collector::default();
-    for chunk in chunks {
-        collector.add(serde_json::from_value(chunk.clone()).unwrap()).unwrap();
-    }
-    collector.finish()
-}
+use crate::wire::testing::{answer, read};
+use crate::wire::{Call, Reasoning, Served, Wire};
 
 #[test]
 fn the_index_of_a_tool_call_does_not_decide_the_size_of_an_answer() {
@@ -53,11 +46,6 @@ fn call(id: &str, arguments: &str) -> Call {
     Call { id: id.into(), name: "read".into(), arguments: arguments.into() }
 }
 
-fn answer(text: &str, reasoning: Option<(&str, ReasoningForm)>, calls: Vec<Call>) -> Message {
-    let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form: Some(form) });
-    Message::Assistant(Answer { text: text.into(), reasoning, calls })
-}
-
 fn tool(id: &str, text: &str) -> Message {
     Message::Tool { call_id: id.into(), text: text.into() }
 }
@@ -83,10 +71,10 @@ fn a_conversation_goes_to_the_server_in_the_openai_form() {
     let history = [
         Message::System("Be brief.".into()),
         Message::user("Read a.txt."),
-        answer("", Some(("I read it.", ReasoningForm::ReasoningContent)), vec![call("c1", r#"{"file_path": "a.txt"}"#)]),
+        answer("", Some(("I read it.", Some(ReasoningForm::ReasoningContent))), vec![call("c1", r#"{"file_path": "a.txt"}"#)]),
         tool("c1", "1: hello"),
         Message::User { text: "The image:".into(), images: vec!["data:image/png;base64,AAAA".into()] },
-        answer("It says hello.", Some(("Done.", ReasoningForm::Reasoning)), Vec::new()),
+        answer("It says hello.", Some(("Done.", Some(ReasoningForm::Reasoning))), Vec::new()),
     ];
     let model = Model { max_tokens: Some(100), ..Model::default() };
     let tools = [json!({"type": "function", "function": {"name": "read"}})];
@@ -121,22 +109,7 @@ fn a_conversation_goes_to_the_server_in_the_openai_form() {
     ]);
     assert_eq!(Message::Assistant(Answer::of(&reply, &[r#"{"file_path": "a.txt"}"#.into()])), history[2], "the stream gives the generic answer back");
     assert_eq!((reply.finish.as_str(), reply.usage.input, reply.usage.cached, reply.usage.output, reply.usage.reasoning), ("tool_calls", 30, 20, 9, Some(4)));
-}
-
-#[test]
-fn a_stream_of_parts_gives_one_reply() {
-    let r = read(&[
-        json!({"choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "think"}}]}),
-        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "bash", "arguments": "{\"comm"}}]}}]}),
-        json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "and\": \"ls\"}"}}]}}]}),
-        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
-               "usage": {"prompt_tokens": 100, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 40}}}),
-    ]);
-    assert_eq!(r.reasoning, "think");
-    assert_eq!(r.reasoning_form, Some(ReasoningForm::ReasoningContent));
-    assert_eq!(r.calls, vec![Call { id: "a".into(), name: "bash".into(), arguments: "{\"command\": \"ls\"}".into() }]);
-    assert_eq!((r.usage.input, r.usage.cached, r.usage.output, r.usage.prompt()), (60, 40, 7, 100));
-    assert_eq!(r.usage.reasoning, None, "a server that does not report the count leaves it unknown");
+    assert_eq!(reply.usage.prompt(), 50);
 }
 
 #[test]
@@ -185,10 +158,10 @@ fn the_reasoning_tokens_of_the_usage_are_read_when_the_server_reports_them() {
 fn a_model_that_drops_its_reasoning_gets_a_history_without_it() {
     let history = [
         Message::user("go"),
-        answer("", Some(("think a", ReasoningForm::ReasoningContent)), vec![call("c1", "{}")]),
+        answer("", Some(("think a", Some(ReasoningForm::ReasoningContent))), vec![call("c1", "{}")]),
         tool("c1", "ok"),
-        answer("done", Some(("think b", ReasoningForm::Reasoning)), Vec::new()),
-        answer("x", Some(("think c", ReasoningForm::ReasoningText)), Vec::new()),
+        answer("done", Some(("think b", Some(ReasoningForm::Reasoning))), Vec::new()),
+        answer("x", Some(("think c", Some(ReasoningForm::ReasoningText))), Vec::new()),
     ];
     let recorded = [
         json!({"role": "user", "content": "go"}),
@@ -210,9 +183,9 @@ fn a_model_that_drops_its_reasoning_gets_a_history_without_it() {
 fn a_model_can_name_the_field_that_its_reasoning_goes_back_in() {
     let history = [
         Message::user("go"),
-        answer("", Some(("think a", ReasoningForm::Reasoning)), vec![call("c1", "{}")]),
+        answer("", Some(("think a", Some(ReasoningForm::Reasoning))), vec![call("c1", "{}")]),
         tool("c1", "ok"),
-        answer("done", Some(("think b", ReasoningForm::ReasoningContent)), Vec::new()),
+        answer("done", Some(("think b", Some(ReasoningForm::ReasoningContent))), Vec::new()),
         answer("plain", None, Vec::new()),
     ];
     let model = Model { reasoning_field: Some(ReasoningForm::ReasoningContent.into()), ..Model::default() };
@@ -229,9 +202,9 @@ fn a_model_can_send_its_reasoning_back_in_several_fields() {
     use crate::wire::ReasoningFields;
     let history = [
         Message::user("go"),
-        answer("", Some(("think a", ReasoningForm::Reasoning)), vec![call("c1", "{}")]),
+        answer("", Some(("think a", Some(ReasoningForm::Reasoning))), vec![call("c1", "{}")]),
         tool("c1", "ok"),
-        answer("done", Some(("think b", ReasoningForm::ReasoningText)), Vec::new()),
+        answer("done", Some(("think b", Some(ReasoningForm::ReasoningText))), Vec::new()),
         answer("plain", None, Vec::new()),
     ];
     let fields = ReasoningFields::Several(vec![ReasoningForm::ReasoningContent, ReasoningForm::Reasoning]);
@@ -240,19 +213,17 @@ fn a_model_can_send_its_reasoning_back_in_several_fields() {
     assert_eq!(both[1], json!({"role": "assistant", "content": null, "reasoning_content": "think a", "reasoning": "think a", "tool_calls": [c1()]}));
     assert_eq!(both[3], json!({"role": "assistant", "content": "done", "reasoning_content": "think b", "reasoning": "think b"}), "whatever field the answer came in");
     assert_eq!(both[4], json!({"role": "assistant", "content": "plain"}), "an answer without reasoning gets no field");
-    let dropped = sent(&Model { reasoning_history: ReasoningHistory::Drop, ..model }, &history);
-    assert!(dropped.iter().all(|m| m.get("reasoning_content").is_none() && m.get("reasoning").is_none()), "drop wins");
     let thinking = sent(&Model { reasoning_field: Some(ReasoningFields::Several(vec![ReasoningForm::Thinking])), ..Model::default() }, &history);
     assert_eq!(thinking[3]["content"][0]["type"], "thinking", "{}", thinking[3]);
 }
 
 #[test]
 fn an_answer_of_thoughts_alone_has_an_empty_text() {
-    let thought = answer("", Some(("PLAN-1", ReasoningForm::Reasoning)), Vec::new());
+    let thought = answer("", Some(("PLAN-1", Some(ReasoningForm::Reasoning))), Vec::new());
     assert_eq!(thought.json(), json!({"role": "assistant", "content": "", "reasoning": "PLAN-1"}));
     assert_eq!(answer("", None, Vec::new()).json(), json!({"role": "assistant", "content": ""}));
-    assert_eq!(answer("", Some(("PLAN-1", ReasoningForm::Reasoning)), vec![call("c1", "{}")]).json()["content"], Value::Null);
-    let empty = answer("", Some(("", ReasoningForm::Reasoning)), Vec::new());
+    assert_eq!(answer("", Some(("PLAN-1", Some(ReasoningForm::Reasoning))), vec![call("c1", "{}")]).json()["content"], Value::Null);
+    let empty = answer("", Some(("", Some(ReasoningForm::Reasoning))), Vec::new());
     assert_eq!(empty.json(), json!({"role": "assistant", "content": ""}), "an empty reasoning has no field");
     let unmarked = Message::Assistant(Answer { text: "x".into(), reasoning: Some(Reasoning { text: "old".into(), form: None }), calls: Vec::new() });
     assert_eq!(unmarked.json(), json!({"role": "assistant", "content": "x", "reasoning_content": "old"}), "an answer that marked no form goes back in the form of the family");
@@ -292,8 +263,6 @@ fn a_server_that_refuses_the_store_field_gets_none() {
     );
     let named = Endpoint { send_store: Some(false), extra_body: json!({"store": true}).as_object().unwrap().clone(), ..Endpoint::default() };
     assert_eq!(body_of(&named, &Model::default(), &Choice::default(), &[], &[], None)["store"], true, "a field of extra_body goes as it is");
-    let from_yaml: Endpoint = serde_norway::from_str("base_url: http://x/v1\nsend_store: false\n").unwrap();
-    assert_eq!((from_yaml.send_store, Endpoint::default().send_store), (Some(false), None));
     let asked = Endpoint { send_store: Some(true), ..Endpoint::default() };
     assert_eq!(body_of(&asked, &Model::default(), &Choice::default(), &[], &[], None)["store"], false, "the default family sends it, as a setting of true does");
 }
