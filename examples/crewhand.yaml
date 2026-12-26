@@ -19,6 +19,9 @@ endpoint:
   # session_scope: own           # own: each agent sends its own id. root: helpers send the id of the lead
   # record_headers: [x-request-id]   # headers of each answer that the session records with it
 
+# More model servers, with the fields of endpoint. A model names one in its field endpoint. One without parallel has no limit.
+# endpoints: [{name: second, base_url: http://127.0.0.1:8001/v1, parallel: 1}]
+
 # What crewhand should know about a model. The id is the model name that your server knows.
 models:
   - id: coder

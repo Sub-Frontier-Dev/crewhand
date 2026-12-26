@@ -31,7 +31,8 @@ pub enum Wire {
 }
 
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 131_072;
-/// More requests at once than a worker with the default number of helpers sends, so that none waits.
+/// The `parallel` of the main endpoint: more requests at once than a worker with the default number
+/// of helpers sends, so that none waits.
 pub const DEFAULT_PARALLEL: usize = 16;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -65,9 +66,10 @@ pub struct Endpoint {
     pub api_key_env: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub idle_timeout_ms: u64,
-    /// The requests that the server serves at once. When more agents of a worker run, they take
-    /// turns by whole turns (`agent::gate`), so that each keeps its prompt cache.
-    pub parallel: usize,
+    /// The requests that the server serves at once. When more agents of a worker run on it, they take
+    /// turns by whole turns (`agent::gate`), so that each keeps its prompt cache. Without it, the
+    /// main endpoint has DEFAULT_PARALLEL, and one of `endpoints` has no limit.
+    pub parallel: Option<usize>,
     pub retry: Retry,
     /// A field of the request that gets a token budget for each thinking level.
     pub thinking_budget: Option<ThinkingBudget>,
@@ -103,7 +105,7 @@ impl Default for Endpoint {
             api_key_env: None,
             headers: BTreeMap::new(),
             idle_timeout_ms: Endpoint::DEFAULT_IDLE_TIMEOUT_MS,
-            parallel: DEFAULT_PARALLEL,
+            parallel: None,
             retry: Retry::default(),
             thinking_budget: None,
             extra_body: Map::new(),

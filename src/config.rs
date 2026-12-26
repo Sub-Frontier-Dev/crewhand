@@ -342,7 +342,7 @@ fn check_server(field: &str, server: &Endpoint) -> Result<()> {
     if server.base_url.trim().is_empty() {
         bail!("{field}.base_url is empty: name the URL of the model server, such as http://127.0.0.1:8000/v1");
     }
-    if server.parallel == 0 {
+    if server.parallel == Some(0) {
         bail!("{field}.parallel is 0: give the number of requests that the model server serves at once, at least 1");
     }
     check_headers(&format!("{field}.headers"), &server.headers)?;

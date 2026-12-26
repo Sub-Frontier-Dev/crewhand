@@ -350,7 +350,7 @@ async fn worker(scenario: &Scenario, root: &Path, work: &Path, bin: &Path) -> (A
     let tmp = scenario_tmp(scenario, root, work);
     let output = Arc::new(crate::tools::output::Store::new(&config.tool_output, &tmp, prompts.clone()));
     let shared = Arc::new(Shared {
-        gate: Arc::new(crate::agent::gate::Gate::new(config.endpoint.parallel)),
+        gates: crate::agent::gate::Gates::of(&config),
         config,
         extensions,
         prompts,

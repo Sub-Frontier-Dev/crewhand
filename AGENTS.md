@@ -76,7 +76,7 @@ A limit is a trigger to rethink the design before you add code. It is not a targ
 
 - A check that guards the files, the sandbox or a limit fails closed. A missing, unknown or unreadable value gives the safe answer. A `before_tool` hook that fails denies the call. `auto` as the sandbox runner runs no command when bwrap does not work.
 - A hook that only adds text fails open, with a warning on standard error.
-- A missing setting gets a finite default, as a named value in `crewhand-protocol/src/config.rs`. The one exception is `limits.turn_timeout_secs`. Without it, crewhand sets no time limit for a turn, because the program that starts the worker holds that limit.
+- A missing setting gets a finite default, as a named value in `crewhand-protocol/src/config.rs`. There are two exceptions. Without `limits.turn_timeout_secs`, crewhand sets no time limit for a turn, because the program that starts the worker holds that limit. Without `parallel`, an entry of `endpoints` has no limit of requests at once, because only its user knows that server, and `helpers.max_active` still limits the helpers.
 
 ## Fixing bugs
 

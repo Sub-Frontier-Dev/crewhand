@@ -48,7 +48,7 @@ pub(crate) struct Shared {
     /// The sources of the hooks and added tools of each agent, in the order that they run.
     pub extensions: Vec<Arc<dyn Extension>>,
     pub prompts: Prompts,
-    pub gate: Arc<gate::Gate>,
+    pub gates: gate::Gates,
 }
 
 /// One call of an answer on its way through `run_calls`.
@@ -118,6 +118,8 @@ pub(crate) struct Agent {
     /// Messages with an image, from read_image, for after the tool results of a step.
     images: Vec<Message>,
     helpers: Vec<HelperHandle>,
+    /// The gate of the endpoint that serves the model of this agent.
+    gate: Arc<gate::Gate>,
     rank: gate::Rank,
     last_prompt: u64,
     /// The length of the history at the last request, to estimate what came after it.
@@ -206,6 +208,7 @@ impl Agent {
             pending: Vec::new(),
             images: Vec::new(),
             helpers: Vec::new(),
+            gate: shared.gates.get(&shared.config.endpoint_for(&choice.model).name),
             rank: gate::LEAD,
             last_prompt: 0,
             sent_len: 0,
@@ -469,7 +472,7 @@ impl Agent {
         let mut skip_gate = false;
         loop {
             if !std::mem::take(&mut skip_gate) {
-                self.shared.gate.wait(self.rank, HELPER_WAIT).await;
+                self.gate.wait(self.rank, HELPER_WAIT).await;
             }
             self.deliver();
             self.step += 1;

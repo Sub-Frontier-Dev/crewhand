@@ -43,7 +43,7 @@ The model server. It must offer `POST {base_url}/chat/completions` with streamin
 | `api_key_env` | none | The environment variable that holds the API key. It is sent as `Authorization: Bearer KEY`. An empty value sends no key. Do not also set an `Authorization` header. |
 | `headers` | none | More HTTP headers, as a map. |
 | `idle_timeout_ms` | 300000 | How long the server may send nothing before the try counts as failed. |
-| `parallel` | 16 | How many requests the server serves at once. If more agents run, they take turns by whole turns, so that each keeps its prompt cache. Use 1 for a server with one request slot. |
+| `parallel` | 16 | How many requests the server serves at once. If more agents run on it, they take turns by whole turns, so that each keeps its prompt cache. Use 1 for a server with one request slot. It counts for each endpoint alone, so agents on different endpoints do not wait for each other. One of `endpoints` without it has no limit. |
 | `retry.max` | 3 | More tries after an error that can pass: no connection, a broken stream, 429 or 5xx. |
 | `retry.first_delay_ms`, `retry.max_delay_ms` | 1000, 30000 | The wait before the next try. It doubles up to the maximum. Each wait is a random part of it, from half to all, so that the workers of one server do not all try again at the same moment. |
 | `retry.max_server_wait_ms` | 300000 | The longest wait that the server may ask for with `Retry-After` (seconds or an HTTP date) or `retry-after-ms`. A shorter one counts when it is longer than the own wait. A longer one ends the tries at once, with the exit status 4 and the wait in the outcome. |
