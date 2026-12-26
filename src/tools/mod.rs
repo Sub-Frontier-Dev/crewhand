@@ -220,9 +220,6 @@ mod tests {
     fn the_tool_text_stays_small() {
         let size = |tools: &[Value]| tools.iter().map(|t| json!({"type": "function", "function": t}).to_string().len()).sum::<usize>();
         let coder = size(&built_in(true, true));
-        let helpers = size(&helper_tools(&["start_researcher".into(), "start_scout".into(), "start_code_researcher".into()]));
-        let resources = size(&resource_tools(&["web".into()]));
-        println!("crewhand tool bytes: coder {coder}, helper tools {helpers}, resource tools {resources}, read_image {}", size(&[read_image()]));
         assert!(coder < 6000, "the built-in tools of a coder take {coder} bytes");
     }
 

@@ -323,7 +323,7 @@ pub async fn connect_all(servers: &[McpServer]) -> Vec<Arc<Client>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Reply, Request, http, serve};
+    use crate::testing::{Request, Response, http, serve};
 
     /// An MCP server over stdio: a script that answers by the method of each line. Its tools come
     /// in two pages, `fails` gives an error result, and `slow` never answers.
@@ -415,7 +415,7 @@ done
             HttpServer { url: format!("{url}/mcp"), sessions, starts }
         }
 
-        fn answer(request: &Request, known: &std::sync::Mutex<Vec<String>>, starts: &std::sync::atomic::AtomicUsize) -> Reply {
+        fn answer(request: &Request, known: &std::sync::Mutex<Vec<String>>, starts: &std::sync::atomic::AtomicUsize) -> Response {
             let message = &request.body;
             let sent = request.head.lines().find_map(|l| l.strip_prefix("mcp-session-id:").map(|v| v.trim().to_string()));
             let (status, extra, result) = match message["method"].as_str().unwrap_or("") {
@@ -429,7 +429,7 @@ done
                 _ => ("200 OK", String::new(), json!({"content": [{"type": "text", "text": "found it"}]})),
             };
             let text = if message["id"].is_null() || status != "200 OK" { String::new() } else { json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string() };
-            Reply::Send(http(status, "application/json", &extra, &text))
+            Response::Send(http(status, "application/json", &extra, &text))
         }
     }
 

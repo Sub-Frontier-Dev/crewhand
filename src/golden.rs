@@ -16,7 +16,7 @@ use crate::agent::{Agent, Profile, Shared, Stop};
 use crate::config::{Compaction, Config, ContinueAfterLimit, HookEvent, HookSpec, McpServer, Model, Role, ToolSpec};
 use crate::hooks::{Extension, FromConfig};
 use crate::session::{Session, read_text};
-use crate::testing::{Folder, Reply, http, serve, stream, tool_calls};
+use crate::testing::{Folder, Response, http, serve, stream, tool_calls};
 
 /// What a scripted model answers at one step: tool calls, a text, or an error status.
 /// `prompt` is the number of prompt tokens that the answer reports.
@@ -51,7 +51,7 @@ async fn model_server(script: Script, bodies: Bodies) -> String {
         let step = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").count();
         let answer = reply(&scripted(&script, &body, helper, step), &body, step);
         // The helper answers late, so that the steps of the lead come in one order.
-        if helper { Reply::Late(Duration::from_millis(300), answer) } else { Reply::Send(answer) }
+        if helper { Response::Late(Duration::from_millis(300), answer) } else { Response::Send(answer) }
     })
     .await
 }
@@ -99,7 +99,7 @@ fn reply(answer: &Value, body: &Value, step: usize) -> String {
     ])
 }
 
-fn mcp_answer(message: &Value) -> Reply {
+fn mcp_answer(message: &Value) -> Response {
     let id = &message["id"];
     let result = match message["method"].as_str().unwrap_or("") {
         "initialize" => json!({"protocolVersion": "2025-03-26", "capabilities": {"tools": {}, "resources": {}}, "instructions": "FAKE MCP: use lookup."}),
@@ -112,9 +112,9 @@ fn mcp_answer(message: &Value) -> Reply {
         _ => Value::Null,
     };
     if id.is_null() {
-        return Reply::Send(http("202 Accepted", "application/json", "", ""));
+        return Response::Send(http("202 Accepted", "application/json", "", ""));
     }
-    Reply::Send(http("200 OK", "application/json", "", &json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()))
+    Response::Send(http("200 OK", "application/json", "", &json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()))
 }
 
 /// An orchestrator as programs of the config: a `before_tool` hook that denies a path in `/x/`,
@@ -176,7 +176,11 @@ struct Scenario {
     then: Option<&'static str>,
 }
 
-fn none(_: &mut Config, _: &Env) {}
+impl Default for Scenario {
+    fn default() -> Scenario {
+        Scenario { name: "", lead: "[]", helper: "", setup: |_, _| {}, writable: true, then: None }
+    }
+}
 
 fn scenario_tmp(scenario: &Scenario, root: &Path, work: &Path) -> crate::tools::tmp::TmpView {
     use crate::tools::tmp::TmpView;
@@ -206,10 +210,7 @@ fn hermetic_home() {
         // SAFETY: this runs once, before the first golden scenario starts a worker. Another test
         // thread that reads the environment at the same moment can still race with the write, which
         // these tests accept.
-        unsafe {
-            std::env::set_var("HOME", &home);
-            std::env::remove_var("CREWHAND_MALFORMED");
-        }
+        unsafe { std::env::set_var("HOME", &home) };
     });
 }
 
@@ -423,10 +424,7 @@ async fn golden_file_tools_in_order() {
                      ["working_directory", {"cd": "sub"}], ["read", {"file_path": "c.txt"}], ["working_directory", {}]]},
           {"calls": [["read", {"file_path": "new.txt", "offset": 1, "limit": 1}], ["read", {"path": "wrong"}], ["nosuch", {}]]},
           {"text": "done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -441,10 +439,7 @@ async fn golden_bash_and_jobs() {
           {"calls": [["job_list", {}], ["job_output", {"job_id": "$JOB", "wait": true, "timeout_ms": 5000}]]},
           {"calls": [["job_kill", {"job_id": "$JOB"}], ["bash", {"command": "pwd", "workdir": "sub"}]]},
           {"text": "done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -459,10 +454,8 @@ async fn golden_fence_and_repeats() {
           {"calls": [["read", {"file_path": "a.txt"}]]},
           {"calls": [["read", {"file_path": "a.txt"}]]},
           {"text": "done"}]"#,
-        helper: "",
         setup: fence,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -473,10 +466,8 @@ async fn golden_read_only_session() {
         name: "read_only",
         lead: r#"[{"calls": [["write", {"file_path": "w.txt", "content": "no"}], ["edit", {"file_path": "a.txt", "old_string": "alpha", "new_string": "x"}], ["read", {"file_path": "a.txt"}]]},
                   {"text": "done"}]"#,
-        helper: "",
-        setup: none,
         writable: false,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -491,10 +482,8 @@ async fn golden_plugin_notes() {
           {"calls": [["bash", {"command": "echo curl -s http://example.org/raw/A.java"}]], "prompt": 76000},
           {"calls": [["read", {"file_path": "/tmp/crewhand-golden-missing"}]], "prompt": 79000},
           {"text": "done"}]"#,
-        helper: "",
         setup: notes,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -504,10 +493,8 @@ async fn golden_continue_after_limit() {
     check(Scenario {
         name: "continue_after_limit",
         lead: r#"[{"text": "part one", "finish": "length"}, {"text": "part two", "finish": "length"}, {"text": "part three", "finish": "length"}]"#,
-        helper: "",
         setup: continue_on,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -522,10 +509,8 @@ async fn golden_malformed_calls() {
           {"calls": [["bash", "{\"command\": \"ls"]]},
           {"calls": [["bash", "{\"command\": \"ls"]]},
           {"calls": [["bash", "{\"command\": \"ls"]]}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
         then: Some("Go on."),
+        ..Scenario::default()
     })
     .await;
 }
@@ -535,10 +520,8 @@ async fn golden_compaction() {
     check(Scenario {
         name: "compaction",
         lead: r#"[{"calls": [["read", {"file_path": "big.txt"}]], "prompt": 9000}, {"text": "done", "prompt": 100}]"#,
-        helper: "",
         setup: small_window,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -549,10 +532,7 @@ async fn golden_context_overflow() {
         name: "overflow",
         lead: r#"[{"calls": [["read", {"file_path": "a.txt"}]], "compacted": {"text": "done after the compaction"}},
                   {"status": 400, "body": "This model's maximum context length is 32768 tokens"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -563,10 +543,7 @@ async fn golden_refused_for_reasons_of_the_account() {
         name: "refused",
         lead: r#"[{"calls": [["read", {"file_path": "a.txt"}]]},
                   {"status": 402, "body": "{\"error\": {\"message\": \"Insufficient credits. Add more credits and retry the request.\", \"code\": 402}}"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -587,8 +564,8 @@ async fn golden_helpers_and_restore() {
           {"text": "lead done again"}]"#,
         helper: r#"[{"calls": [["read", {"file_path": "c.txt"}]]}, {"text": "helper answer 1"}, {"text": "helper answer 2"}, {"text": "helper answer 3"}]"#,
         setup: helpers,
-        writable: true,
         then: Some("Again."),
+        ..Scenario::default()
     })
     .await;
 }
@@ -599,10 +576,8 @@ async fn golden_resume() {
         name: "resume",
         lead: r#"[{"calls": [["working_directory", {"cd": "sub"}], ["read", {"file_path": "c.txt"}]], "reasoning": "look first"}, {"text": "first done"},
                   {"calls": [["read", {"file_path": "c.txt"}]]}, {"text": "second done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
         then: Some("Next."),
+        ..Scenario::default()
     })
     .await;
 }
@@ -614,10 +589,8 @@ async fn golden_mcp_tools() {
         lead: r#"[{"calls": [["mcp__web__lookup", {"name": "UserRepo"}], ["list_mcp_resources", {"server": "web"}], ["read_mcp_resource", {"server": "web", "uri": "x://a"}],
                              ["list_mcp_resource_templates", {"server": "web"}], ["mcp__web__missing", {}]]},
                   {"text": "done"}]"#,
-        helper: "",
         setup: mcp,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -628,10 +601,8 @@ async fn golden_ask_planner() {
         name: "ask_planner",
         lead: r#"[{"calls": [["ask_planner", {"question": "Task 1 says findAll, but the code has only findActive. Which one?"}], ["ask_planner", {"question": "short"}]]},
                   {"text": "done"}]"#,
-        helper: "",
         setup: ask,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -641,10 +612,8 @@ async fn golden_read_image() {
     check(Scenario {
         name: "read_image",
         lead: r#"[{"calls": [["read_image", {"file_path": "img.png"}], ["read_image", {"file_path": "a.txt"}]]}, {"text": "done"}]"#,
-        helper: "",
         setup: images,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -658,10 +627,7 @@ async fn golden_own_tmp() {
                              ["bash", {"command": "cat p.txt; pwd", "workdir": "/tmp/canary"}], ["edit", {"file_path": "/tmp/canary/p.txt", "old_string": "canary", "new_string": "bird"}],
                              ["read", {"file_path": "/tmp/canary/p.txt"}], ["read", {"file_path": "/tmp/../etc/hostname"}], ["read", {"file_path": "a.txt"}]]},
                   {"text": "done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -679,10 +645,8 @@ async fn golden_long_output() {
                   {"calls": [["read", {"file_path": "/tmp/crewhand-out/out-0001.txt", "offset": 199, "limit": 2}], ["grep", {"pattern": "FAILED", "path": "/tmp/crewhand-out"}]]},
                   {"calls": [["bash", {"command": "seq 1 300 | sed 's/^/line /' > big.txt"}], ["grep", {"pattern": "^line", "path": "big.txt"}]]},
                   {"text": "done"}]"#,
-        helper: "",
         setup: short_inline,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -694,10 +658,7 @@ async fn golden_tmp_without_own_folder() {
         lead: r#"[{"calls": [["write", {"file_path": "/tmp/x.txt", "content": "no"}], ["edit", {"file_path": "/tmp/x.txt", "old_string": "a", "new_string": "b"}],
                              ["read", {"file_path": "/tmp/crewhand-golden-missing"}], ["write", {"file_path": "w.txt", "content": "yes"}]]},
                   {"text": "done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -711,10 +672,7 @@ async fn golden_own_var_tmp() {
                              ["write", {"file_path": "/tmp/t.txt", "content": "tmp\n"}], ["read", {"paths": ["/tmp/t.txt", "/var/tmp/img/a.txt"]}],
                              ["read", {"file_path": "/var/tmp/../log/x"}]]},
                   {"text": "done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }
@@ -725,10 +683,7 @@ async fn golden_var_tmp_without_own_folder() {
         name: "var_tmp_without_own",
         lead: r#"[{"calls": [["write", {"file_path": "/var/tmp/x.txt", "content": "no"}], ["read", {"file_path": "/var/tmp/crewhand-golden-missing"}]]},
                   {"text": "done"}]"#,
-        helper: "",
-        setup: none,
-        writable: true,
-        then: None,
+        ..Scenario::default()
     })
     .await;
 }

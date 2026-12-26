@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(parsed, want);
         assert!(parse_run(&line("--output yaml")).is_err());
         assert!(parse_run(&line("--model")).unwrap_err().to_string().contains("needs a value"));
-        assert!(parse_run(&line("--patch x")).is_err(), "an option of the other command line");
+        assert!(parse_run(&line("--no-such-option x")).is_err(), "an option that does not exist");
     }
 
     #[test]

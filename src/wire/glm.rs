@@ -30,31 +30,16 @@ pub(super) const FAMILY: Family = Family {
 mod tests {
     use serde_json::json;
 
-    use crate::config::{Endpoint, Model};
-    use crate::wire::testing::{answer, body, conversation, effort, endpoint, own_table, read, read_a};
+    use crate::wire::testing::{answer, check_family, read, read_a};
     use crate::wire::{Answer, Message, ReasoningForm, Wire};
 
     #[test]
-    fn a_conversation_goes_to_the_server_in_the_glm_form() {
-        let sent = body(&endpoint(Wire::Glm), &Model::default(), Some("high"), &conversation());
-        let expected = json!({
-            "model": "m",
-            "stream": true,
-            "stream_options": {"include_usage": true},
-            "store": false,
-            "reasoning_effort": "high",
-            "messages": [
-                {"role": "system", "content": "Be brief."},
-                {"role": "user", "content": "Read a.txt."},
-                {"role": "assistant", "content": null, "reasoning": "I read it.",
-                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{\"file_path\": \"a.txt\"}"}}]},
-                {"role": "tool", "tool_call_id": "c1", "content": "1: hello"},
-                {"role": "assistant", "content": "It says hello.", "reasoning_content": "Done."},
-                {"role": "assistant", "content": "Yes.", "reasoning_content": "Sure."},
-            ],
-        });
-        assert_eq!(sent, expected, "each reasoning in the form that its answer marked, and reasoning_content for none");
+    fn a_conversation_and_the_settings_go_to_the_server_in_the_glm_form() {
+        check_family(Wire::Glm, ["low", "low", "high", "max", "max"]);
+    }
 
+    #[test]
+    fn a_stream_of_glm_gives_the_answer_with_its_reasoning_and_its_usage() {
         let reply = read(&[
             json!({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "", "reasoning": "I read", "reasoning_details": [{"type": "reasoning.text"}]}}]}),
             json!({"choices": [{"index": 0, "delta": {"reasoning": " it."}}]}),
@@ -65,16 +50,5 @@ mod tests {
         let expected = answer("", Some(("I read it.", Some(ReasoningForm::Reasoning))), vec![read_a()]);
         assert_eq!(Message::Assistant(Answer::of(&reply, &[read_a().arguments])), expected);
         assert_eq!((reply.usage.input, reply.usage.cached, reply.usage.output, reply.usage.reasoning), (30, 20, 9, Some(4)));
-    }
-
-    #[test]
-    fn the_settings_win_over_the_glm_defaults() {
-        let words = ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(Wire::Glm, &Model::default(), level));
-        assert_eq!(words, [Some(json!("low")), Some(json!("low")), Some(json!("high")), Some(json!("max")), Some(json!("max")), None, None, None], "no level sends the word none");
-        assert_eq!(effort(Wire::Glm, &own_table(), "max"), Some(json!("high")), "the table of the model wins");
-        let named = Model { reasoning_field: Some(ReasoningForm::Reasoning.into()), ..Model::default() };
-        assert_eq!(body(&endpoint(Wire::Glm), &named, None, &conversation())["messages"][5]["reasoning"], "Sure.", "a named field wins");
-        let quiet = Endpoint { send_store: Some(false), ..endpoint(Wire::Glm) };
-        assert!(body(&quiet, &Model::default(), None, &[]).get("store").is_none());
     }
 }

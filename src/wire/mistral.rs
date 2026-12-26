@@ -87,15 +87,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::config::{Choice, Endpoint, Model, ReasoningHistory};
-    use crate::wire::{Answer, Call, Collector, Message, Reasoning, ReasoningForm, Reply, Request, Wire};
-
-    fn read(chunks: &[Value]) -> Reply {
-        let mut collector = Collector::default();
-        for chunk in chunks {
-            collector.add(serde_json::from_value(chunk.clone()).unwrap()).unwrap();
-        }
-        collector.finish()
-    }
+    use crate::wire::testing::{answer, endpoint, read, read_a};
+    use crate::wire::{Answer, Call, Message, ReasoningForm, Request, Wire};
 
     fn thinking(text: &str) -> Value {
         json!({"type": "thinking", "thinking": [{"type": "text", "text": text}]})
@@ -103,11 +96,6 @@ mod tests {
 
     fn delta(content: Value) -> Value {
         json!({"choices": [{"index": 0, "delta": {"content": content}}]})
-    }
-
-    fn answer(text: &str, reasoning: Option<(&str, ReasoningForm)>, calls: Vec<Call>) -> Message {
-        let reasoning = reasoning.map(|(text, form)| Reasoning { text: text.into(), form: Some(form) });
-        Message::Assistant(Answer { text: text.into(), reasoning, calls })
     }
 
     fn sent(model: &Model, messages: &[Message]) -> Vec<Value> {
@@ -143,19 +131,20 @@ mod tests {
         let as_parts = Model { reasoning_field: Some(ReasoningForm::Thinking.into()), ..Model::default() };
         let as_field = Model { reasoning_field: Some(ReasoningForm::ReasoningContent.into()), ..Model::default() };
         assert_eq!(
-            sent(&as_parts, &[answer("answer", Some(("why", ReasoningForm::ReasoningContent)), Vec::new())]),
+            sent(&as_parts, &[answer("answer", Some(("why", Some(ReasoningForm::ReasoningContent))), Vec::new())]),
             std::slice::from_ref(&parts),
             "a field moves into the content"
         );
-        assert_eq!(sent(&as_field, &[answer("answer", Some(("why", ReasoningForm::Thinking)), Vec::new())]), [field], "and parts move into a field");
+        assert_eq!(sent(&as_field, &[answer("answer", Some(("why", Some(ReasoningForm::Thinking))), Vec::new())]), [field], "and parts move into a field");
         assert_eq!(
-            sent(&as_parts, &[answer("", Some(("why", ReasoningForm::Reasoning)), vec![c1.clone()])]),
+            sent(&as_parts, &[answer("", Some(("why", Some(ReasoningForm::Reasoning))), vec![c1.clone()])]),
             [json!({"role": "assistant", "content": [thinking("why")], "tool_calls": calls})],
             "thoughts beside a call have no text part"
         );
         assert_eq!(sent(&as_parts, &[Message::user("hi")]), [json!({"role": "user", "content": "hi"})], "only an assistant message has reasoning");
 
-        let history = [Message::user("hi"), answer("answer", Some(("why", ReasoningForm::Thinking)), Vec::new()), answer("", Some(("why", ReasoningForm::Reasoning)), vec![c1])];
+        let history =
+            [Message::user("hi"), answer("answer", Some(("why", Some(ReasoningForm::Thinking))), Vec::new()), answer("", Some(("why", Some(ReasoningForm::Reasoning))), vec![c1])];
         let recorded = sent(&Model::default(), &history);
         assert_eq!(recorded[1], parts, "the default sends each answer in the form of its server");
         assert_eq!(recorded[2], json!({"role": "assistant", "content": null, "reasoning": "why", "tool_calls": calls}));
@@ -166,26 +155,21 @@ mod tests {
         assert_eq!((&one_form[1], &one_form[2]["content"]), (&parts, &json!([thinking("why")])), "a set field puts all reasoning into one form");
     }
 
-    fn mistral() -> Endpoint {
-        Endpoint { wire: Wire::Mistral, ..Endpoint::default() }
-    }
-
     #[test]
     fn a_conversation_goes_to_the_server_in_the_mistral_form() {
-        let read_a = Call { id: "c1".into(), name: "read".into(), arguments: r#"{"file_path": "a.txt"}"#.into() };
         let history = [
             Message::System("Be brief.".into()),
             Message::user("Read a.txt."),
-            answer("", Some(("I read it.", ReasoningForm::Thinking)), vec![read_a]),
+            answer("", Some(("I read it.", Some(ReasoningForm::Thinking))), vec![read_a()]),
             Message::Tool { call_id: "c1".into(), text: "1: hello".into() },
-            answer("It says hello.", Some(("Done.", ReasoningForm::ReasoningContent)), Vec::new()),
+            answer("It says hello.", Some(("Done.", Some(ReasoningForm::ReasoningContent))), Vec::new()),
             answer("Yes.", None, Vec::new()),
         ];
         let table = [("low", "low"), ("high", "high"), ("max", "max")].map(|(level, word)| (level.to_string(), Some(word.to_string())));
         let model = Model { id: "magistral".into(), max_tokens: Some(100), efforts: Some(table.into_iter().collect()), ..Model::default() };
         let tools = [json!({"type": "function", "function": {"name": "read"}})];
         let choice = Choice { model: "magistral".into(), effort: Some("max".into()) };
-        let body = Request { endpoint: &mistral(), model: &model, choice: &choice, messages: &history, tools: &tools, max_tokens: None }.body();
+        let body = Request { endpoint: &endpoint(Wire::Mistral), model: &model, choice: &choice, messages: &history, tools: &tools, max_tokens: None }.body();
         let expected = json!({
             "model": "magistral",
             "stream": true,
@@ -212,7 +196,7 @@ mod tests {
             json!({"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}],
                    "usage": {"prompt_tokens": 50, "completion_tokens": 9, "prompt_tokens_details": {"cached_tokens": 20}, "completion_tokens_details": {"reasoning_tokens": 4}}}),
         ]);
-        let expected = answer("It says hello.", Some(("I read it.", ReasoningForm::Thinking)), Vec::new());
+        let expected = answer("It says hello.", Some(("I read it.", Some(ReasoningForm::Thinking))), Vec::new());
         assert_eq!(Message::Assistant(Answer::of(&reply, &[])), expected, "the stream gives the generic answer back");
         assert_eq!((reply.finish.as_str(), reply.usage.input, reply.usage.cached, reply.usage.output, reply.usage.reasoning), ("stop", 30, 20, 9, Some(4)));
         let calls = read(&[
@@ -225,24 +209,24 @@ mod tests {
     #[test]
     fn mistral_gets_no_store_and_no_reasoning_field() {
         let history = [
-            answer("a", Some(("one", ReasoningForm::ReasoningContent)), Vec::new()),
-            answer("b", Some(("two", ReasoningForm::Reasoning)), Vec::new()),
-            answer("c", Some(("three", ReasoningForm::ReasoningText)), Vec::new()),
+            answer("a", Some(("one", Some(ReasoningForm::ReasoningContent))), Vec::new()),
+            answer("b", Some(("two", Some(ReasoningForm::Reasoning))), Vec::new()),
+            answer("c", Some(("three", Some(ReasoningForm::ReasoningText))), Vec::new()),
         ];
         let body = |endpoint: &Endpoint, model: &Model| Request { endpoint, model, choice: &Choice::default(), messages: &history, tools: &[], max_tokens: None }.body();
-        let kept = body(&mistral(), &Model::default());
+        let kept = body(&endpoint(Wire::Mistral), &Model::default());
         assert!(kept.get("store").is_none());
         for message in kept["messages"].as_array().unwrap() {
             assert!(["reasoning_content", "reasoning", "reasoning_text"].iter().all(|field| message.get(field).is_none()), "{message}");
             assert_eq!(message["content"][0]["type"], "thinking", "{message}");
         }
-        let dropped = body(&mistral(), &Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() });
+        let dropped = body(&endpoint(Wire::Mistral), &Model { reasoning_history: ReasoningHistory::Drop, ..Model::default() });
         assert_eq!(dropped["messages"][2], json!({"role": "assistant", "content": "c"}), "drop leaves the reasoning out");
-        let named = body(&mistral(), &Model { reasoning_field: Some(ReasoningForm::Thinking.into()), ..Model::default() });
+        let named = body(&endpoint(Wire::Mistral), &Model { reasoning_field: Some(ReasoningForm::Thinking.into()), ..Model::default() });
         assert_eq!(named["messages"], kept["messages"]);
         let effort = |level: &str, model: &Model| {
             let choice = Choice { model: "m".into(), effort: Some(level.into()) };
-            Request { endpoint: &mistral(), model, choice: &choice, messages: &[], tools: &[], max_tokens: None }.body().get("reasoning_effort").cloned()
+            Request { endpoint: &endpoint(Wire::Mistral), model, choice: &choice, messages: &[], tools: &[], max_tokens: None }.body().get("reasoning_effort").cloned()
         };
         assert_eq!(
             ["low", "medium", "high", "xhigh", "max", "off", "none", "extreme"].map(|level| effort(level, &Model::default())),
@@ -250,7 +234,7 @@ mod tests {
         );
         let own = Model { efforts: Some([("medium".to_string(), Some("high".to_string()))].into_iter().collect()), ..Model::default() };
         assert_eq!((effort("medium", &own), effort("max", &own)), (Some(json!("high")), None), "the table of the model wins over that of the family");
-        let extra = Endpoint { extra_body: json!({"store": false}).as_object().unwrap().clone(), ..mistral() };
+        let extra = Endpoint { extra_body: json!({"store": false}).as_object().unwrap().clone(), ..endpoint(Wire::Mistral) };
         assert_eq!(body(&extra, &Model::default())["store"], false, "a field of extra_body goes as it is");
     }
 

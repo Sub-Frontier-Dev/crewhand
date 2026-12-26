@@ -366,7 +366,7 @@ pub(crate) async fn complete(client: &reqwest::Client, endpoint: &Endpoint, body
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Reply, http as headed, serve};
+    use crate::testing::{Response, http as headed, serve};
     use serde_json::json;
 
     /// A server that answers the requests in turn with the raw HTTP answers of `answers`, and
@@ -374,7 +374,7 @@ mod tests {
     async fn server(answers: Vec<String>) -> (Endpoint, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = count.clone();
-        let url = serve(move |_| Reply::Send(answers.get(seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).cloned().unwrap_or_default())).await;
+        let url = serve(move |_| Response::Send(answers.get(seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).cloned().unwrap_or_default())).await;
         let endpoint = Endpoint {
             name: "paid".into(),
             base_url: format!("{url}/v1"),
@@ -383,6 +383,10 @@ mod tests {
             ..Endpoint::default()
         };
         (endpoint, count)
+    }
+
+    async fn ask(endpoint: &Endpoint) -> Result<Reply> {
+        complete(&reqwest::Client::builder().no_proxy().build().unwrap(), endpoint, &json!({})).await
     }
 
     fn http(status: &str, kind: &str, body: &str) -> String {
@@ -402,14 +406,13 @@ mod tests {
     /// A server that sends `answer` to each request and then keeps the connection open without
     /// another byte.
     async fn stalled(answer: String) -> Endpoint {
-        let url = serve(move |_| Reply::Hold(answer.clone())).await;
+        let url = serve(move |_| Response::Hold(answer.clone())).await;
         let retry = crate::config::Retry { max: 0, ..Default::default() };
         Endpoint { name: "paid".into(), base_url: format!("{url}/v1"), idle_timeout_ms: 1000, retry, ..Endpoint::default() }
     }
 
     #[tokio::test]
     async fn an_answer_whose_body_stops_in_the_middle_ends_the_try_after_the_idle_time() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let begun = |status: &str, kind: &str, body: &str| format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: 5000\r\n\r\n{body}");
         let cases = [
             (begun("200 OK", "application/json", "{\"choices\": ["), Some((Why::NoService, None, "the stream of the model server was quiet for 1 s"))),
@@ -420,15 +423,10 @@ mod tests {
             (begun("402 Payment Required", "text/plain", ""), Some((Why::Refused, Some(402), ""))),
             (begun("400 Bad Request", "text/plain", "no such model"), None),
         ];
-        let tries = cases.map(|(answer, want)| {
-            let client = &client;
-            async move {
-                let endpoint = stalled(answer.clone()).await;
-                let body = json!({});
-                let error =
-                    tokio::time::timeout(Duration::from_secs(5), complete(client, &endpoint, &body)).await.unwrap_or_else(|_| panic!("the try did not end: {answer}")).unwrap_err();
-                assert_eq!(unserved(&error).map(|u| (u.why, u.http_status, u.message.as_str())), want, "{error}");
-            }
+        let tries = cases.map(|(answer, want)| async move {
+            let endpoint = stalled(answer.clone()).await;
+            let error = tokio::time::timeout(Duration::from_secs(5), ask(&endpoint)).await.unwrap_or_else(|_| panic!("the try did not end: {answer}")).unwrap_err();
+            assert_eq!(unserved(&error).map(|u| (u.why, u.http_status, u.message.as_str())), want, "{error}");
         });
         futures_util::future::join_all(tries).await;
         // A connection that closes in the middle of a body has the same kinds.
@@ -437,7 +435,7 @@ mod tests {
         {
             let (mut endpoint, _) = server(vec![begun(status, "application/json", body)]).await;
             endpoint.retry.max = 0;
-            let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+            let error = ask(&endpoint).await.unwrap_err();
             assert_eq!(unserved(&error).map(|u| (u.why, u.http_status)), want, "{error}");
             assert!(status.starts_with("200") || error.to_string().contains(body), "the words that came: {error}");
         }
@@ -445,23 +443,21 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_with_a_tool_call_past_the_limit_fails_the_try_and_the_next_try_can_serve() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let call = r#"{"choices": [{"delta": {"tool_calls": [{"index": 4000000000, "id": "c", "function": {"name": "read", "arguments": "{}"}}]}}]}"#;
         let stream = || http("200 OK", "text/event-stream", &format!("data: {call}\n\ndata: [DONE]\n\n"));
         let (endpoint, count) = server(vec![stream(), http("200 OK", "application/json", OK)]).await;
-        let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+        let reply = ask(&endpoint).await.unwrap();
         assert_eq!((reply.text.as_str(), requests(&count)), ("hi", 2), "the second try is whole");
         // Each kind of answer goes through the same limit: a stream, and a body that is one chunk.
         let body = r#"{"choices": [{"message": {"tool_calls": [{"index": 256, "function": {"name": "read", "arguments": "{}"}}]}}]}"#;
         let (endpoint, count) = server(vec![stream(), http("200 OK", "application/json", body), stream()]).await;
-        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        let error = ask(&endpoint).await.unwrap_err();
         assert!(error.to_string().contains("a broken answer: it has a tool call with the index 4000000000, and an answer has at most 256 tool calls"), "{error}");
         assert_eq!(requests(&count), 3);
     }
 
     #[tokio::test]
     async fn the_reply_holds_the_headers_that_the_endpoint_records_as_the_answer_sent_them() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let long = "b".repeat(RECORDED_HEADER_BYTES + 40);
         let headers = format!("X-Request-Id: req-1\r\nx-hop: a\r\nx-hop: b\r\nx-long: {long}\r\nx-other: not-asked\r\n");
         let chunk = r#"{"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}"#;
@@ -470,7 +466,7 @@ mod tests {
         for answer in [streamed, whole] {
             let (mut endpoint, _) = server(vec![answer]).await;
             endpoint.record_headers = vec!["x-request-id".into(), "X-Hop".into(), "x-long".into(), "x-missing".into()];
-            let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+            let reply = ask(&endpoint).await.unwrap();
             let expected: std::collections::BTreeMap<String, String> =
                 [("x-request-id", "req-1".to_string()), ("X-Hop", "a, b".to_string()), ("x-long", long.get(..RECORDED_HEADER_BYTES).unwrap().to_string())]
                     .into_iter()
@@ -479,7 +475,7 @@ mod tests {
             assert_eq!((reply.text.as_str(), &reply.served.headers), ("hi", &expected));
         }
         let (endpoint, _) = server(vec![headed("200 OK", "application/json", &headers, OK)]).await;
-        assert!(complete(&client, &endpoint, &json!({})).await.unwrap().served.headers.is_empty(), "without the setting, no header");
+        assert!(ask(&endpoint).await.unwrap().served.headers.is_empty(), "without the setting, no header");
     }
 
     #[test]
@@ -495,16 +491,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_never_serves_in_all_tries_gives_the_kind_no_service() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let busy = || http("503 Busy", "text/plain", "later");
         let (endpoint, count) = server(vec![busy(), busy(), busy()]).await;
-        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        let error = ask(&endpoint).await.unwrap_err();
         assert!(error.to_string().ends_with("(after 3 tries)"), "{error}");
         let want = Unserved { why: Why::NoService, endpoint: "paid".into(), http_status: Some(503), message: "later".into(), retry_after_secs: None, said: error.to_string() };
         assert_eq!(unserved(&error), Some(&want));
         assert_eq!(requests(&count), 3);
         let (endpoint, _) = server(vec![http("429 Slow", "text/plain", "later"), busy(), "".into()]).await;
-        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        let error = ask(&endpoint).await.unwrap_err();
         assert_eq!(unserved(&error).map(|u| (u.why, u.http_status)), Some((Why::NoService, None)), "429, 503 and a closed connection: {error}");
         // No server at all: the listener is gone when the request comes.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -514,7 +509,7 @@ mod tests {
             ..Endpoint::default()
         };
         drop(listener);
-        let error = complete(&client, &gone, &json!({})).await.unwrap_err();
+        let error = ask(&gone).await.unwrap_err();
         let found = unserved(&error).unwrap();
         assert_eq!((found.why, found.endpoint.as_str(), found.http_status), (Why::NoService, "default", None));
         assert!(found.message.starts_with("cannot reach the model server") && error.to_string().contains("cannot reach the model server"), "{error}");
@@ -522,16 +517,15 @@ mod tests {
 
     #[tokio::test]
     async fn passing_errors_are_tried_again_and_others_are_not() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let ok = http("200 OK", "application/json", OK);
         // 503 and 429 pass, an answer without a stream is read whole.
         let (endpoint, count) = server(vec![http("503 Busy", "text/plain", "later"), http("429 Slow", "text/plain", "later"), ok.clone()]).await;
-        let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+        let reply = ask(&endpoint).await.unwrap();
         assert_eq!((reply.text.as_str(), reply.finish.as_str(), requests(&count)), ("hi", "stop", 3));
         // A 400 is final: no second try, and no kind of its own.
         for status in ["400 Bad", "404 Missing", "413 Large", "422 Unprocessable"] {
             let (endpoint, count) = server(vec![http(status, "text/plain", "bad request"), ok.clone()]).await;
-            let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+            let error = ask(&endpoint).await.unwrap_err();
             assert!(error.to_string().contains(status.get(..3).unwrap()) && error.to_string().contains("bad request"), "{error}");
             assert!(unserved(&error).is_none(), "{status}: a refused request is no lost service and no refusal of the account");
             assert_eq!(requests(&count), 1, "{status}");
@@ -539,22 +533,21 @@ mod tests {
         // More passing errors than tries.
         let busy = http("500 Down", "text/plain", "down");
         let (endpoint, _) = server(vec![busy.clone(), busy.clone(), busy]).await;
-        assert!(complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string().contains("after 3 tries"));
+        assert!(ask(&endpoint).await.unwrap_err().to_string().contains("after 3 tries"));
         // An error inside a stream passes too, and the next try gives the answer.
         let stream_error = http("200 OK", "text/event-stream", "data: {\"error\": {\"message\": \"oops\"}}\n\n");
         let stream_ok = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"yes\"}, \"finish_reason\": \"stop\"}]}\n\ndata: [DONE]\n\n");
         let (endpoint, _) = server(vec![stream_error, stream_ok.clone()]).await;
-        assert_eq!(complete(&client, &endpoint, &json!({})).await.unwrap().text, "yes");
+        assert_eq!(ask(&endpoint).await.unwrap().text, "yes");
         // An error in a stream that says the request is too long is final, so the agent compacts.
         let too_long = http("200 OK", "text/event-stream", "data: {\"error\": {\"message\": \"maximum context length exceeded\"}}\n\n");
         let (endpoint, count) = server(vec![too_long, stream_ok]).await;
-        assert!(crate::compact::is_overflow(&complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string()));
+        assert!(crate::compact::is_overflow(&ask(&endpoint).await.unwrap_err().to_string()));
         assert_eq!(requests(&count), 1, "no second try of a request that is too long");
     }
 
     #[tokio::test]
     async fn a_stream_that_ends_in_the_middle_of_an_answer_is_tried_again() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let whole = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"yes\"}, \"finish_reason\": \"stop\"}]}\n\ndata: [DONE]\n\n");
         // The connection closed in a text, in the arguments of a call, and in the reasoning.
         let cuts = [
@@ -564,7 +557,7 @@ mod tests {
         ];
         for cut in cuts {
             let (endpoint, count) = server(vec![http("200 OK", "text/event-stream", &format!("data: {cut}\n\n")), whole.clone()]).await;
-            let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+            let reply = ask(&endpoint).await.unwrap();
             assert_eq!((reply.text.as_str(), reply.finish.as_str(), requests(&count)), ("yes", "stop", 2), "{cut}");
         }
         // An answer that the filter of the server stopped is cut too, in a stream and in a plain body.
@@ -576,12 +569,12 @@ mod tests {
         let filtered_body = http("200 OK", "application/json", r#"{"choices": [{"message": {"content": "8. Create"}, "finish_reason": "content_filter"}]}"#);
         for answer in [filtered, filtered_body] {
             let (endpoint, count) = server(vec![answer, whole.clone()]).await;
-            let reply = complete(&client, &endpoint, &json!({})).await.unwrap();
+            let reply = ask(&endpoint).await.unwrap();
             assert_eq!((reply.text.as_str(), reply.finish.as_str(), requests(&count)), ("yes", "stop", 2));
         }
         let always = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"8.\"}, \"finish_reason\": \"content_filter\"}]}\n\ndata: [DONE]\n\n");
         let (endpoint, _) = server(vec![always.clone(), always.clone(), always]).await;
-        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err().to_string();
+        let error = ask(&endpoint).await.unwrap_err().to_string();
         assert!(error.contains("content filter") && error.contains("after 3 tries"), "a filter that stops each try fails the request, and no cut answer goes on: {error}");
         // The last line of a stream counts without a line break, whatever sign of the end it holds.
         let unbroken = [
@@ -591,20 +584,19 @@ mod tests {
         ];
         for (stream, text) in unbroken {
             let (endpoint, count) = server(vec![http("200 OK", "text/event-stream", stream), whole.clone()]).await;
-            assert_eq!((complete(&client, &endpoint, &json!({})).await.unwrap().text.as_str(), requests(&count)), (text, 1), "{stream}");
+            assert_eq!((ask(&endpoint).await.unwrap().text.as_str(), requests(&count)), (text, 1), "{stream}");
         }
         // One sign of the end is enough: servers differ in which one they send.
         let marker_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"a\"}}]}\n\ndata: [DONE]\n\n");
         let reason_only = http("200 OK", "text/event-stream", "data: {\"choices\": [{\"delta\": {\"content\": \"b\"}, \"finish_reason\": \"length\"}]}\n\n");
         for (answer, text) in [(marker_only, "a"), (reason_only, "b")] {
             let (endpoint, count) = server(vec![answer, whole.clone()]).await;
-            assert_eq!((complete(&client, &endpoint, &json!({})).await.unwrap().text.as_str(), requests(&count)), (text, 1));
+            assert_eq!((ask(&endpoint).await.unwrap().text.as_str(), requests(&count)), (text, 1));
         }
     }
 
     #[tokio::test]
     async fn a_refusal_for_reasons_of_the_account_ends_at_once_with_its_status_endpoint_and_message() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let ok = http("200 OK", "application/json", OK);
         let cases = [
             ("401 Unauthorized", r#"{"error":{"code":"invalid_api_key","message":"Invalid or revoked API key.","type":"authentication_error"}}"#, "Invalid or revoked API key."),
@@ -618,7 +610,7 @@ mod tests {
         ];
         for (status, body, message) in cases {
             let (endpoint, count) = server(vec![http(status, "application/json", body), ok.clone()]).await;
-            let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+            let error = ask(&endpoint).await.unwrap_err();
             let found = unserved(&error).unwrap_or_else(|| panic!("{status}: {error}"));
             let code: u16 = status.get(..3).unwrap().parse().unwrap();
             assert_eq!((found.why, found.endpoint.as_str(), found.http_status, found.message.as_str(), found.retry_after_secs), (Why::Refused, "paid", Some(code), message, None));
@@ -629,23 +621,22 @@ mod tests {
 
     #[tokio::test]
     async fn the_wait_of_the_server_counts_and_ends_the_tries_when_it_is_too_long() {
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let ok = http("200 OK", "application/json", OK);
         // The own delay is 10 ms. The server asks for 1 s, in seconds and in milliseconds.
         for header in ["Retry-After: 1\r\n", "retry-after-ms: 1000\r\nRetry-After: 9\r\n"] {
             let (endpoint, count) = server(vec![headed("429 Slow", "text/plain", header, "slow down"), ok.clone()]).await;
             let started = std::time::Instant::now();
-            assert_eq!(complete(&client, &endpoint, &json!({})).await.unwrap().text, "hi");
+            assert_eq!(ask(&endpoint).await.unwrap().text, "hi");
             assert!(started.elapsed() >= Duration::from_millis(1000) && started.elapsed() < Duration::from_secs(5), "{header:?}: {:?}", started.elapsed());
             assert_eq!(requests(&count), 2);
         }
         // A refusal with a wait is a budget that frees up, so it is tried again.
         let (endpoint, count) = server(vec![headed("402 Payment Required", "application/json", "Retry-After: 0\r\n", r#"{"error":{"message":"in flight"}}"#), ok.clone()]).await;
-        assert_eq!(complete(&client, &endpoint, &json!({})).await.unwrap().text, "hi");
+        assert_eq!(ask(&endpoint).await.unwrap().text, "hi");
         assert_eq!(requests(&count), 2);
         // A wait above retry.max_server_wait_ms ends the tries at once, and the outcome names it.
         let (endpoint, count) = server(vec![headed("503 Busy", "text/plain", "Retry-After: 120\r\n", "maintenance"), ok.clone()]).await;
-        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        let error = ask(&endpoint).await.unwrap_err();
         let found = unserved(&error).unwrap();
         assert_eq!((found.why, found.http_status, found.retry_after_secs, found.message.as_str()), (Why::NoService, Some(503), Some(120), "maintenance"));
         assert!(error.to_string().ends_with("(after 1 tries, and the server asks to wait 120 s)"), "{error}");
@@ -653,7 +644,7 @@ mod tests {
         // When the tries end, the last wait of the server stays.
         let slow = || headed("429 Slow", "text/plain", "retry-after-ms: 20\r\n", "slow");
         let (endpoint, _) = server(vec![slow(), slow(), slow()]).await;
-        let error = complete(&client, &endpoint, &json!({})).await.unwrap_err();
+        let error = ask(&endpoint).await.unwrap_err();
         assert_eq!(unserved(&error).map(|u| (u.why, u.retry_after_secs)), Some((Why::NoService, Some(1))), "{error}");
     }
 

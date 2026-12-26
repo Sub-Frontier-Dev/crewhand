@@ -4,7 +4,7 @@
 use super::*;
 use std::sync::Mutex;
 
-use crate::testing::{Folder, Reply, serve, stream, tool_calls, tool_texts};
+use crate::testing::{Folder, Response, serve, stream, tool_calls, tool_texts};
 
 fn coder(choice: Choice) -> Profile {
     Profile { helper: false, choice, persona: "You are a coder.".into(), hidden: Vec::new(), skill_dirs: Vec::new() }
@@ -22,7 +22,7 @@ async fn scripted_model(bodies: Arc<Mutex<Vec<Value>>>, decide: Decide) -> Strin
         // Reasoning counts four characters to the token, as plain English does.
         let reasoning = delta["reasoning_content"].as_str().map_or(0, |r| r.len() as u64 / 4);
         let usage = json!({"prompt_tokens": prompt, "completion_tokens": reasoning + 1, "completion_tokens_details": {"reasoning_tokens": reasoning}});
-        Reply::Send(stream(&[json!({"choices": [{"index": 0, "delta": delta}]}), json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage})]))
+        Response::Send(stream(&[json!({"choices": [{"index": 0, "delta": delta}]}), json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage})]))
     })
     .await
 }
@@ -158,22 +158,15 @@ async fn reads_of_one_answer_run_together_and_keep_their_order() {
     assert!(reads("mcp__web__code_search") && !reads("bash") && !reads("edit"));
 }
 
+/// The steps of a lead that fills its window with one read and then ends its turn.
+fn long_read(n: usize) -> (Value, &'static str, u64) {
+    if n == 0 { (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 9000) } else { (json!({"content": "done"}), "stop", 100) }
+}
+
 #[tokio::test]
 async fn compaction_prunes_long_results_then_summarizes() {
-    let (mut agent, bodies, root) = scripted_agent(
-        |body, n| {
-            if compact::is_summary_request(body) {
-                return (json!({"content": "SUMMARY-1"}), "stop", 10);
-            }
-            match n {
-                0 => (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 9000),
-                _ => (json!({"content": "done"}), "stop", 100),
-            }
-        },
-        Some(10_000),
-        20_000,
-    )
-    .await;
+    let (mut agent, bodies, root) =
+        scripted_agent(|body, n| if compact::is_summary_request(body) { (json!({"content": "SUMMARY-1"}), "stop", 10) } else { long_read(n) }, Some(10_000), 20_000).await;
     agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
     let bodies = bodies.lock().unwrap();
     let summary = bodies.iter().find(|b| compact::is_summary_request(b)).expect("a summary request");
@@ -194,17 +187,14 @@ async fn compaction_prunes_long_results_then_summarizes() {
 
 #[tokio::test]
 async fn a_compaction_whose_summary_fails_still_has_its_end_in_the_session() {
-    fn turn(n: usize) -> (Value, &'static str, u64) {
-        if n == 0 { (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 9000) } else { (json!({"content": "done"}), "stop", 100) }
-    }
     // The server stops the summary, sends none, or stops the second request, which follows a call of a tool.
     let servers: [Decide; 3] = [
-        |body, n| if compact::is_summary_request(body) { (json!({"content": "SUMM"}), "content_filter", 10) } else { turn(n) },
-        |body, n| if compact::is_summary_request(body) { (json!({}), "", 10) } else { turn(n) },
+        |body, n| if compact::is_summary_request(body) { (json!({"content": "SUMM"}), "content_filter", 10) } else { long_read(n) },
+        |body, n| if compact::is_summary_request(body) { (json!({}), "", 10) } else { long_read(n) },
         |body, n| match (compact::is_summary_request(body), body["tool_choice"] == "none") {
             (true, false) => (calls(&[("read", r#"{"file_path": "a.txt"}"#)]), "tool_calls", 10),
             (true, true) => (json!({"content": "SUMM"}), "content_filter", 10),
-            (false, _) => turn(n),
+            (false, _) => long_read(n),
         },
     ];
     for (case, decide) in servers.into_iter().enumerate() {
@@ -228,15 +218,7 @@ fn hook(event: crate::config::HookEvent, script: &str, timeout_secs: u64) -> cra
 async fn the_compaction_hooks_add_instructions_for_the_summary_and_a_message_after_it() {
     use crate::config::HookEvent::{AfterCompact, BeforeCompact};
     let (mut agent, bodies, root) = scripted_agent_with(
-        |body, n| {
-            if compact::is_summary_request(body) {
-                return (json!({"content": "SUMMARY-1"}), "stop", 10);
-            }
-            match n {
-                0 => (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 9000),
-                _ => (json!({"content": "done"}), "stop", 100),
-            }
-        },
+        |body, n| if compact::is_summary_request(body) { (json!({"content": "SUMMARY-1"}), "stop", 10) } else { long_read(n) },
         Some(10_000),
         20_000,
         |c| {

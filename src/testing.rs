@@ -66,7 +66,7 @@ pub(crate) struct Request {
 }
 
 /// What a scripted server does with one request.
-pub(crate) enum Reply {
+pub(crate) enum Response {
     /// Send this and close the connection. An empty text closes it without an answer.
     Send(String),
     Late(Duration, String),
@@ -76,7 +76,7 @@ pub(crate) enum Reply {
 
 /// A server on a free port of this computer that answers each request with what `answer` gives. The
 /// result is its address, without a slash at the end.
-pub(crate) async fn serve(answer: impl Fn(Request) -> Reply + Send + Sync + 'static) -> String {
+pub(crate) async fn serve(answer: impl Fn(Request) -> Response + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let url = format!("http://{}", listener.local_addr().expect("the port has an address"));
     let answer = Arc::new(answer);
@@ -88,15 +88,15 @@ pub(crate) async fn serve(answer: impl Fn(Request) -> Reply + Send + Sync + 'sta
     url
 }
 
-async fn converse(mut socket: TcpStream, answer: Arc<impl Fn(Request) -> Reply>) {
+async fn converse(mut socket: TcpStream, answer: Arc<impl Fn(Request) -> Response>) {
     let Some(request) = read_request(&mut socket).await else { return };
     let (text, hold) = match answer(request) {
-        Reply::Send(text) => (text, false),
-        Reply::Late(wait, text) => {
+        Response::Send(text) => (text, false),
+        Response::Late(wait, text) => {
             tokio::time::sleep(wait).await;
             (text, false)
         }
-        Reply::Hold(text) => (text, true),
+        Response::Hold(text) => (text, true),
     };
     // A client that closed the connection first is no error.
     socket.write_all(text.as_bytes()).await.ok();

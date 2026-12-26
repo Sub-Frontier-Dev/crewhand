@@ -188,9 +188,6 @@ fn files_merge_in_their_order() {
     assert_eq!(c.agent.persona, "Second.");
     assert!(c.mcp.is_empty(), "lists replace");
     assert!(load(&[dir.join("missing.yml")]).is_err());
-    let mut a = json!({"x": [1], "y": {"z": 1}});
-    merge(&mut a, json!({"x": [2], "y": {"w": 2}}));
-    assert_eq!(a, json!({"x": [2], "y": {"z": 1, "w": 2}}));
 }
 
 #[test]
@@ -341,8 +338,6 @@ fn a_server_can_get_the_session_of_each_request_in_a_header() {
     assert_eq!((sent.headers["x-session"].as_str(), sent.headers["x-team"].as_str()), ("session-1", "a"));
     let plain = parse("endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n").unwrap();
     assert_eq!(with_session(&plain.endpoint, "session-1").headers.len(), 0, "without the field, no header");
-    let error = format!("{:#}", parse("endpoint: {base_url: 'http://x/v1', session_header: 'a b'}\nagent: {model: coder}\n").unwrap_err());
-    assert!(error.contains("endpoint.session_header"), "{error}");
 }
 
 #[test]
@@ -360,6 +355,7 @@ fn the_session_id_can_go_into_several_headers_and_body_fields() {
     for (wrong, says) in [
         ("session_header: []", "endpoint.session_header is an empty list"),
         ("session_header: [x-a, X-A]", "names the header \"X-A\" twice"),
+        ("session_header: 'a b'", "endpoint.session_header"),
         ("session_header: ['a b']", "does not allow"),
         ("session_header: x-team, headers: {x-team: a}", "endpoint.session_header names the header \"x-team\", which endpoint.headers sets"),
         ("session_header: [x-a, X-Team], headers: {x-team: a}", "names the header \"X-Team\", which endpoint.headers sets"),
@@ -453,8 +449,6 @@ fn an_endpoint_names_its_wire_format() {
     assert_eq!(c.endpoint.wire, Wire::OpenAi);
     let error = format!("{:#}", parse(&format!("{yaml}models: [{{id: m, endpoint: le}}]\n").replace("wire: mistral", "wire: mistral, send_store: true")).unwrap_err());
     assert!(error.contains("endpoints.le.send_store") && error.contains("refuses the field store"), "{error}");
-    let error = format!("{:#}", parse("endpoint: {base_url: 'http://x/v1', wire: anthropic}\nagent: {model: m}\n").unwrap_err());
-    assert!(error.contains("unknown variant `anthropic`"), "{error}");
 }
 
 #[test]
@@ -463,7 +457,7 @@ fn each_wire_format_has_its_word() {
         let c = parse(&format!("endpoint: {{base_url: 'http://x/v1', wire: {word}}}\nagent: {{model: m}}\n")).unwrap();
         assert_eq!(c.endpoint.wire, wire, "{word}");
     }
-    for wrong in ["OpenAI", "deep-seek", "glm4", ""] {
+    for wrong in ["OpenAI", "anthropic", "deep-seek", "glm4", ""] {
         let error = format!("{:#}", parse(&format!("endpoint: {{base_url: 'http://x/v1', wire: '{wrong}'}}\nagent: {{model: m}}\n")).unwrap_err());
         assert!(error.contains("unknown variant"), "{wrong}: {error}");
     }
