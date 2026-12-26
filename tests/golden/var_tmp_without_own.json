@@ -18,7 +18,7 @@
             "role": "user"
           },
           {
-            "content": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.\n</system-reminder>",
+            "content": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches the description of a skill, call the `skill` tool with its exact name before you act on the task. Load all skills that apply, then follow their full instructions. This catalog holds only summaries. Do not guess or follow the instructions of a skill before you load it.\n</system-reminder>",
             "role": "user"
           }
         ],
@@ -399,7 +399,7 @@
             "role": "user"
           },
           {
-            "content": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.\n</system-reminder>",
+            "content": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches the description of a skill, call the `skill` tool with its exact name before you act on the task. Load all skills that apply, then follow their full instructions. This catalog holds only summaries. Do not guess or follow the instructions of a skill before you load it.\n</system-reminder>",
             "role": "user"
           },
           {
@@ -871,7 +871,7 @@
         "data": {
           "content": [
             {
-              "text": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded.\n</system-reminder>",
+              "text": "<system-reminder>\nA skill is a reusable set of task-specific instructions. The following skills are available in this session:\n\n<available_skills>\n- `demo`: A demo skill.\n</available_skills>\n\nIf the user names a skill, or the task clearly matches the description of a skill, call the `skill` tool with its exact name before you act on the task. Load all skills that apply, then follow their full instructions. This catalog holds only summaries. Do not guess or follow the instructions of a skill before you load it.\n</system-reminder>",
               "type": "text"
             }
           ],
