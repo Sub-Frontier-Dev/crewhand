@@ -122,6 +122,8 @@ pub(crate) struct Agent {
     gate: Arc<gate::Gate>,
     rank: gate::Rank,
     last_prompt: u64,
+    /// The next turn is the first of a run that goes on with a session of an earlier run.
+    goes_on: bool,
     /// The length of the history at the last request, to estimate what came after it.
     sent_len: usize,
     turn: u64,
@@ -211,6 +213,7 @@ impl Agent {
             gate: shared.gates.get(&shared.config.endpoint_for(&choice.model).name),
             rank: gate::LEAD,
             last_prompt: 0,
+            goes_on: false,
             sent_len: 0,
             turn: 0,
             step: 0,
@@ -280,9 +283,16 @@ impl Agent {
         crate::config::with_session(endpoint, id)
     }
 
-    pub(crate) fn set_last_prompt(&mut self, tokens: u64) {
+    /// A run goes on with the session of an earlier run, which can lie a long pause back. A helper
+    /// never says this: its next message comes from its parent in the same run.
+    pub(crate) fn goes_on(&mut self) {
+        self.goes_on = true;
+    }
+
+    /// The size of the last request of a session that goes on, and how many messages it held.
+    pub(crate) fn set_last_prompt(&mut self, tokens: u64, sent_len: usize) {
         self.last_prompt = tokens;
-        self.sent_len = self.history.len();
+        self.sent_len = sent_len.min(self.history.len());
     }
 
     /// The folder of a continued session. A folder that is gone or outside the work folder is not
@@ -397,10 +407,14 @@ impl Agent {
         self.compact_between_turns(above, "at the end of the turn failed, so the next turn starts from the whole history").await;
     }
 
-    /// A history above `start_above_tokens` of the model is compacted before the message of a new
-    /// turn, so that the summary does not replace the reasoning of that turn while it runs. The
-    /// turn can run on the whole history, so a failure only warns.
+    /// When a run goes on with a session, a history above `start_above_tokens` of the model is
+    /// compacted before the message of the new turn, so that the summary does not replace the
+    /// reasoning of that turn while it runs. The turn can run on the whole history, so a failure
+    /// only warns.
     async fn compact_at_start(&mut self) {
+        if !std::mem::take(&mut self.goes_on) {
+            return;
+        }
         let above = self.shared.config.model(&self.choice.model).compaction.and_then(|c| c.start_above_tokens);
         self.compact_between_turns(above, "at the start of the turn failed, so the turn starts from the whole history").await;
     }

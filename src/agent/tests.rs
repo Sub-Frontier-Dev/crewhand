@@ -348,7 +348,7 @@ async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
 
 #[tokio::test]
 async fn a_long_history_is_compacted_at_the_start_of_the_next_turn_before_its_message() {
-    for (start_above, summarized) in [(Some(5_000), true), (Some(50_000), false), (None, false)] {
+    for (start_above, goes_on, summarized) in [(Some(5_000), true, true), (Some(50_000), true, false), (None, true, false), (Some(5_000), false, false)] {
         let (mut agent, bodies, _root) = scripted_agent(
             |body, n| {
                 if compact::is_summary_request(body) {
@@ -368,10 +368,14 @@ async fn a_long_history_is_compacted_at_the_start_of_the_next_turn_before_its_me
         agent.run_turn(None).await.unwrap_or_else(|_| panic!("the first turn failed"));
         let first_turn = bodies.lock().unwrap().len();
         assert!(!bodies.lock().unwrap().iter().any(compact::is_summary_request), "{start_above:?}: the first turn has no history to compact at its start");
+        // A helper gets its next message in the same run, so its turn says nothing.
+        if goes_on {
+            agent.goes_on();
+        }
         agent.run_turn(Some("the next job".into())).await.unwrap_or_else(|_| panic!("the second turn failed"));
         let bodies = bodies.lock().unwrap();
         let summary = bodies.iter().position(compact::is_summary_request);
-        assert_eq!(summary, summarized.then_some(first_turn), "{start_above:?}: the summary is the first request of the second turn");
+        assert_eq!(summary, summarized.then_some(first_turn), "{start_above:?} {goes_on}: the summary is the first request of the second turn");
         let last = bodies.last().unwrap()["messages"].to_string();
         assert!(last.contains("the next job"), "{start_above:?}: the new message reaches the model");
         if summarized {
@@ -380,6 +384,35 @@ async fn a_long_history_is_compacted_at_the_start_of_the_next_turn_before_its_me
             assert!(at < job, "the new message follows the summary");
         }
     }
+}
+
+#[tokio::test]
+async fn a_session_that_goes_on_counts_its_last_answer_for_the_compaction_at_the_start() {
+    // The last request had 7000 tokens, and its answer of 12000 characters adds 3000. Only the two
+    // together pass the limit of 8000.
+    let (mut agent, bodies, root) = scripted_agent(
+        |body, n| match (compact::is_summary_request(body), n) {
+            (true, _) => (json!({"content": "SUMMARY-START"}), "stop", 10),
+            (false, 0) => (calls(&[("read", r#"{"file_path": "a.txt"}"#)]), "tool_calls", 100),
+            (false, 1) => (json!({"content": "r".repeat(12_000)}), "stop", 7000),
+            _ => (json!({"content": "done"}), "stop", 100),
+        },
+        Some(200_000),
+        100,
+    )
+    .await;
+    let entry = &mut Arc::get_mut(&mut agent.shared).unwrap().config.models[0];
+    entry.compaction.as_mut().unwrap().start_above_tokens = Some(8000);
+    agent.run_turn(None).await.unwrap_or_else(|_| panic!("the first turn failed"));
+    let sessions = root.join("sessions");
+    let opened = Session::open(&sessions, &agent.session.id).unwrap();
+    let begin = crate::worker::Begin::Resume(Box::new(opened), "the next job".into());
+    let (mut resumed, input) = crate::worker::agent_for(&agent.shared, begin, &sessions, &root).unwrap();
+    resumed.choice = agent.choice.clone();
+    assert_eq!(resumed.run_turn(input).await.unwrap_or_else(|_| panic!("the second turn failed")), "done");
+    let bodies = bodies.lock().unwrap();
+    assert!(compact::is_summary_request(&bodies[2]), "the session that goes on measures its history as the running agent does");
+    assert!(bodies[3]["messages"].to_string().contains("the next job"));
 }
 
 /// The scripted model fills its context with reads of one file, so each read must give the text.

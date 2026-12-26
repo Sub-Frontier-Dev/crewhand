@@ -325,7 +325,7 @@ async fn run(scenario: &Scenario) -> String {
         let id = agent.session.id.clone();
         drop(agent);
         let opened = Session::open(&shared.sessions, &id).unwrap();
-        let begin = crate::worker::Begin::Resume(opened, input.to_string());
+        let begin = crate::worker::Begin::Resume(Box::new(opened), input.to_string());
         let (mut again, input) = crate::worker::agent_for(&shared, begin, &shared.sessions, &work).unwrap();
         results.push(turn_result(again.run_turn(input).await));
     }

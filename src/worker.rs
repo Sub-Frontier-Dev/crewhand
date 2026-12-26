@@ -100,7 +100,7 @@ pub fn stopped(progress: &Progress) -> Outcome {
 
 pub(crate) enum Begin {
     New(String),
-    Resume((Session, crate::session::Replay), String),
+    Resume(Box<(Session, crate::session::Replay)>, String),
 }
 
 fn git_root(cwd: &Path) -> Option<PathBuf> {
@@ -118,7 +118,7 @@ pub async fn run(setup: Setup, start: Start) -> Result<Outcome> {
         Start::Resume { session_id, input } => {
             let opened = Session::open(&sessions, &session_id)?;
             progress.set_session(&session_id);
-            Begin::Resume(opened, input)
+            Begin::Resume(Box::new(opened), input)
         }
         Start::New(task) => Begin::New(task),
     };
@@ -153,9 +153,11 @@ pub async fn run(setup: Setup, start: Start) -> Result<Outcome> {
 
 pub(crate) fn agent_for(shared: &Arc<Shared>, begin: Begin, sessions: &Path, cwd: &Path) -> Result<(Agent, Option<String>)> {
     Ok(match begin {
-        Begin::Resume((session, replay), input) => {
+        Begin::Resume(opened, input) => {
+            let (session, replay) = *opened;
             let mut agent = Agent::new(shared.clone(), Profile::main(&shared.config), session, replay.history);
-            agent.set_last_prompt(replay.last_prompt);
+            agent.set_last_prompt(replay.last_prompt, replay.sent_len);
+            agent.goes_on();
             agent.resume_replay(replay.reasoning_replay.as_ref(), replay.turns_to_not_counted);
             if let Some(folder) = &replay.cwd {
                 agent.set_cwd(folder);
