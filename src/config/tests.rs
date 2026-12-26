@@ -19,7 +19,7 @@ fn parse(yaml: &str) -> Result<Config> {
 #[test]
 fn the_wait_of_a_command_has_a_default_and_a_range() {
     let base = "endpoint: {base_url: 'http://x/v1'}\nagent: {model: coder}\n";
-    assert_eq!(parse(base).unwrap().limits.command_wait_ms, crate::tools::bash::MAX_TIMEOUT_MS, "a missing setting is the old limit");
+    assert_eq!(parse(base).unwrap().limits.command_wait_ms, crate::tools::bash::MAX_TIMEOUT_MS, "a missing setting is the longest wait");
     assert_eq!(parse(&format!("{base}limits: {{command_wait_ms: 180000}}\n")).unwrap().limits.command_wait_ms, 180_000);
     for wrong in ["0", "999", "600001"] {
         let error = format!("{:#}", parse(&format!("{base}limits: {{command_wait_ms: {wrong}}}\n")).unwrap_err());

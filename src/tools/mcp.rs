@@ -16,8 +16,15 @@ use crate::config::{McpServer, Transport};
 use crate::wire::Lenient;
 
 enum Link {
-    Http { client: reqwest::Client, url: String, headers: Vec<(String, String)>, session: Mutex<Option<String>> },
+    Http(Http),
     Stdio { io: Mutex<(tokio::process::ChildStdin, BufReader<tokio::process::ChildStdout>)>, _child: Box<tokio::process::Child>, _group: crate::process::Group },
+}
+
+struct Http {
+    client: reqwest::Client,
+    url: String,
+    headers: Vec<(String, String)>,
+    session: Mutex<Option<String>>,
 }
 
 pub struct Client {
@@ -142,12 +149,12 @@ impl Client {
     pub async fn connect(server: &McpServer) -> Result<Client> {
         let timeout = Duration::from_millis(server.timeout_ms.max(1000));
         let link = match crate::config::transport(server) {
-            Transport::Http { url, headers } => Link::Http {
+            Transport::Http { url, headers } => Link::Http(Http {
                 client: reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).build()?,
                 url: url.clone(),
                 headers: headers.clone(),
                 session: Mutex::new(None),
-            },
+            }),
             Transport::Stdio { command, args } => {
                 let mut child = tokio::process::Command::new(&command)
                     .args(args)
@@ -192,8 +199,8 @@ impl Client {
     async fn notify(&self, method: &str) -> Result<()> {
         let message = json!({"jsonrpc": "2.0", "method": method});
         match &self.link {
-            Link::Http { .. } => {
-                self.post(&message).await?;
+            Link::Http(http) => {
+                self.post(http, &message).await?;
             }
             Link::Stdio { io, .. } => {
                 let mut io = io.lock().await;
@@ -203,8 +210,8 @@ impl Client {
         Ok(())
     }
 
-    async fn post(&self, message: &Value) -> Result<(String, Option<String>)> {
-        let Link::Http { client, url, headers, session } = &self.link else { bail!("not an HTTP link") };
+    async fn post(&self, http: &Http, message: &Value) -> Result<String> {
+        let Http { client, url, headers, session } = http;
         let mut request = client.post(url).header("Accept", "application/json, text/event-stream").json(message);
         for (k, v) in headers {
             request = request.header(k.as_str(), v.as_str());
@@ -223,23 +230,23 @@ impl Client {
         if !status.is_success() {
             bail!("the server {} answered {status}: {}", self.name, text.chars().take(300).collect::<String>());
         }
-        if let Some(id) = &new_session {
-            *session.lock().await = Some(id.clone());
+        if new_session.is_some() {
+            *session.lock().await = new_session;
         }
-        Ok((text, new_session))
+        Ok(text)
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let answer = match &self.link {
-            Link::Http { .. } => {
-                let text = match self.post(&message).await {
+            Link::Http(http) => {
+                let text = match self.post(http, &message).await {
                     Err(e) if e.is::<SessionGone>() => {
-                        self.start_session().await?;
-                        self.post(&message).await?.0
+                        self.start_session(http).await?;
+                        self.post(http, &message).await?
                     }
-                    other => other?.0,
+                    other => other?,
                 };
                 answer_in(&text, id).ok_or_else(|| anyhow!("no answer of {} to {method}", self.name))?
             }
@@ -267,12 +274,11 @@ impl Client {
 
     /// A new session over HTTP, in place of one that the server forgot: initialize and initialized,
     /// as at the start. The tools stay those of the first start.
-    async fn start_session(&self) -> Result<()> {
-        let Link::Http { session, .. } = &self.link else { bail!("not an HTTP link") };
-        *session.lock().await = None;
+    async fn start_session(&self, http: &Http) -> Result<()> {
+        *http.session.lock().await = None;
         let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let init = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello()});
-        self.post(&init).await.with_context(|| format!("cannot start a new session with {}", self.name))?;
+        self.post(http, &init).await.with_context(|| format!("cannot start a new session with {}", self.name))?;
         self.notify("notifications/initialized").await
     }
 

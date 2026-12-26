@@ -89,7 +89,7 @@ impl CommandHook {
 
     /// Runs a hook that adds a text, and gives the text. A failure is a warning.
     async fn ask_text<T: for<'de> Deserialize<'de>>(&self, input: Input<'_>, text: impl FnOnce(T) -> Option<String>) -> Option<String> {
-        if !self.sees(input.event, None) {
+        if !self.sees(input.event, input.tool) {
             return None;
         }
         let event = input.event;
@@ -141,42 +141,25 @@ impl Hook for CommandHook {
     }
 
     fn after_tool<'a>(&'a mut self, call: &'a Call<'a>, done: &'a Done<'a>, _: &'a Facts) -> Pending<'a, Option<String>> {
-        Box::pin(async move {
-            if !self.sees(HookEvent::AfterTool, Some(call.name)) {
-                return None;
-            }
-            let input = self.input(Input {
-                tool: Some(call.name),
-                arguments: Some(call.args),
-                result: Some(done.text),
-                is_error: Some(done.is_error),
-                ran: Some(done.ran),
-                ..base(HookEvent::AfterTool, call.session_id, call.cwd)
-            });
-            match run(&self.spec.command, &self.work, input, self.limit(), self.most).await.and_then(|out| parse::<Note>(&out)) {
-                Ok(answer) => answer.and_then(|a| a.note).filter(|n| !n.trim().is_empty()),
-                Err(why) => {
-                    eprintln!("crewhand: the hook {} after a tool gave no note: {why}", self.name());
-                    None
-                }
-            }
-        })
+        let input = Input {
+            tool: Some(call.name),
+            arguments: Some(call.args),
+            result: Some(done.text),
+            is_error: Some(done.is_error),
+            ran: Some(done.ran),
+            ..base(HookEvent::AfterTool, call.session_id, call.cwd)
+        };
+        Box::pin(self.ask_text(input, |a: Note| a.note))
     }
 
     fn after_answer<'a>(&'a mut self, answer: &'a Answer<'a>) -> Pending<'a, Option<String>> {
         Box::pin(async move {
             // After an answer with calls the loop goes on anyway, so the program is not asked.
-            if answer.has_calls || !self.sees(HookEvent::AfterAnswer, None) {
+            if answer.has_calls {
                 return None;
             }
-            let input = self.input(Input { text: Some(answer.text), cut_at_limit: Some(answer.cut_at_limit), ..base(HookEvent::AfterAnswer, answer.session_id, answer.cwd) });
-            match run(&self.spec.command, &self.work, input, self.limit(), self.most).await.and_then(|out| parse::<Next>(&out)) {
-                Ok(next) => next.and_then(|n| n.message).filter(|m| !m.trim().is_empty()),
-                Err(why) => {
-                    eprintln!("crewhand: the hook {} after an answer sent nothing: {why}", self.name());
-                    None
-                }
-            }
+            let input = Input { text: Some(answer.text), cut_at_limit: Some(answer.cut_at_limit), ..base(HookEvent::AfterAnswer, answer.session_id, answer.cwd) };
+            self.ask_text(input, |n: Next| n.message).await
         })
     }
 

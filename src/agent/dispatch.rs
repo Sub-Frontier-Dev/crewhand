@@ -61,28 +61,27 @@ impl Agent {
         Output { text: self.shared.tmp.show(&text), is_error, ran: true, changed: None }
     }
 
-    /// The arguments that the `before_tool` hooks changed the call to, or their refusal.
-    async fn guard(&self, tool: &Tool, args: &Value) -> Result<Option<Value>, Output> {
+    /// The arguments that the call runs with, and those that a `before_tool` hook changed it to, or
+    /// the refusal of the call.
+    async fn checked(&self, tool: &Tool, args: &Value) -> Result<(Value, Option<Value>), Output> {
+        // One /tmp for the file tools and the commands, before the fence judges the path.
+        let mapped = self.shared.tmp.map_args(tool, args).map_err(|e| Output::refused(format!("Error: {e}")))?;
         let name = tool.name();
-        let call = Call { name: &name, tool: Some(tool), args, cwd: &self.cwd, session_id: &self.session.id };
+        let call = Call { name: &name, tool: Some(tool), args: &mapped, cwd: &self.cwd, session_id: &self.session.id };
         let check = |args: &Value| match self.schema_of(tool) {
             Some(schema) => super::check_call(tool, schema, args),
             None => Err(format!("there is no tool \"{name}\"")),
         };
-        self.hooks.before_tool(&call, check).await.map_err(|reason| Output::refused(self.shared.tmp.show(&format!("Error: {reason}"))))
+        let changed = self.hooks.before_tool(&call, check).await.map_err(|reason| Output::refused(self.shared.tmp.show(&format!("Error: {reason}"))))?;
+        Ok((changed.clone().unwrap_or(mapped), changed))
     }
 
     pub(super) async fn run_reading(&self, tool: &Tool, args: &Value) -> Output {
-        // One /tmp for the file tools and the commands, before the fence judges the path.
-        let mapped = match self.shared.tmp.map_args(tool, args) {
-            Ok(mapped) => mapped,
-            Err(e) => return Output::refused(format!("Error: {e}")),
-        };
-        let changed = match self.guard(tool, &mapped).await {
-            Ok(changed) => changed,
+        let (args, changed) = match self.checked(tool, args).await {
+            Ok(checked) => checked,
             Err(refused) => return refused,
         };
-        let args = changed.as_ref().unwrap_or(&mapped);
+        let args = &args;
         let (cwd, view) = (self.cwd.clone(), self.shared.view.clone());
         let result = match tool {
             Tool::Builtin(Builtin::Read) => {
@@ -138,15 +137,10 @@ impl Agent {
     }
 
     pub(super) async fn run_changing(&mut self, tool: &Tool, args: &Value) -> Output {
-        let mapped = match self.shared.tmp.map_args(tool, args) {
-            Ok(mapped) => mapped,
-            Err(e) => return Output::refused(format!("Error: {e}")),
-        };
-        let changed = match self.guard(tool, &mapped).await {
-            Ok(changed) => changed,
+        let (args, changed) = match self.checked(tool, args).await {
+            Ok(checked) => checked,
             Err(refused) => return refused,
         };
-        let args = changed.clone().unwrap_or(mapped);
         if tool.is(Builtin::Bash)
             && let Err(e) = self.sandbox()
         {
@@ -171,13 +165,10 @@ impl Agent {
         match tool {
             Tool::Builtin(Builtin::Bash) => bash::bash(&self.jobs, &self.sandbox()?, args, self.shared.config.limits.command_wait_ms).await,
             Tool::Builtin(Builtin::JobKill) => bash::job_kill(&self.jobs, args),
-            Tool::Builtin(Builtin::Write) => {
+            Tool::Builtin(Builtin::Write | Builtin::Edit) => {
+                let change = if tool.is(Builtin::Write) { fs::write } else { fs::edit };
                 let (writable, own) = (self.shared.writable, self.shared.tmp.own.clone());
-                blocking(move |a| fs::write(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), writable, view: &view }, &a), args).await
-            }
-            Tool::Builtin(Builtin::Edit) => {
-                let (writable, own) = (self.shared.writable, self.shared.tmp.own.clone());
-                blocking(move |a| fs::edit(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), writable, view: &view }, &a), args).await
+                blocking(move |a| change(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), writable, view: &view }, &a), args).await
             }
             Tool::Builtin(Builtin::ReadImage) => {
                 let (text, url) = blocking(move |a| fs::read_image(&cwd, &view, &a), args).await?;
