@@ -65,7 +65,7 @@ impl Agent {
         let label = args["description"].as_str().unwrap_or("").to_string();
         self.session.subagent_catalog(&child, &name, &label, tool, &agent.cwd);
         self.spawn_helper(agent, name.clone(), label, true);
-        Ok(format!("started subagent {name}"))
+        Ok(format!("started helper {name}"))
     }
 
     pub(super) fn spawn_helper(&mut self, mut agent: Agent, name: String, label: String, start_now: bool) {

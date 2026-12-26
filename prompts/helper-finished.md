@@ -1,3 +1,3 @@
-Background subagent {name} finished and will do no further work unless you send it more.
-Its closing message:
+Helper {name} finished. It does no more work until you send it a message.
+Its last message:
 {report}
