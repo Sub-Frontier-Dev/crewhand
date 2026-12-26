@@ -2,13 +2,14 @@
 //! module owns what a search asks for, what it returns and how much of it. The walk over the files
 //! and the read of one file are those of the file tools in `fs`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::fs::{View, files_below, head_bytes, read_bounded, resolve, walk_note};
+use super::fs::{View, check_place, files_below, head_bytes, resolve, text_of, walk_note};
 
 /// The most matches of one result, also when the call asks for more.
 const MOST_MATCHES: usize = 250;
@@ -40,9 +41,8 @@ struct Asked {
     #[serde(default)]
     paths: Vec<String>,
     include: Option<String>,
-    #[serde(default)]
-    context: usize,
-    limit: Option<usize>,
+    context: Option<f64>,
+    limit: Option<f64>,
     #[serde(default)]
     output: Output,
 }
@@ -54,29 +54,77 @@ struct Found {
     hits: Vec<usize>,
 }
 
-/// The files to search and their names for the result. One place gives names below it, as the
-/// walk finds them. Several places give each name with its place in front, as the call wrote it.
-fn files_of(cwd: &Path, view: &View, asked: &Asked) -> (Vec<(PathBuf, String)>, bool) {
-    let places: Vec<&str> = if asked.paths.is_empty() { asked.path.as_deref().into_iter().collect() } else { asked.paths.iter().map(String::as_str).collect() };
+impl Asked {
+    /// The places that the call names. Without one, the search is in the current folder. An empty
+    /// place is none: a model can fill each argument that it does not need with an empty text.
+    fn places(&self) -> Vec<&str> {
+        self.path.iter().chain(&self.paths).map(String::as_str).filter(|place| !place.is_empty()).collect()
+    }
+}
+
+/// A number of a call, which the schema allows to be negative or to have a fraction.
+fn whole(number: f64) -> usize {
+    usize::try_from(crate::whole(number)).unwrap_or(usize::MAX)
+}
+
+/// A file to search.
+struct Candidate {
+    path: PathBuf,
+    /// Its name for the result.
+    name: String,
+    /// The call names the file itself, so a failed read of it goes into the result.
+    named: bool,
+}
+
+/// What a search found, and what it could not search.
+#[derive(Default)]
+struct Searched {
+    found: Vec<Found>,
+    /// Why each place of the call that was not searched was not.
+    missed: Vec<String>,
+    /// The walk over a folder stopped at its limit.
+    cut: bool,
+}
+
+impl Searched {
+    /// The notes at the end of a result.
+    fn notes(&self) -> String {
+        let missed = if self.missed.is_empty() { String::new() } else { format!("\n\n[not searched: {}]", self.missed.join("; ")) };
+        format!("{missed}{}", walk_note(self.cut))
+    }
+}
+
+/// The files to search. One place gives names below it, as the walk finds them. Several places give
+/// each name with its place in front, as the call wrote it. A file that lies in two of them counts once.
+fn files_of(cwd: &Path, view: &View, places: &[&str], searched: &mut Searched) -> Vec<Candidate> {
     let one = places.len() < 2;
     let mut files = Vec::new();
-    let mut cut = false;
-    for place in if places.is_empty() { vec![""] } else { places } {
+    for place in if places.is_empty() { &[""] } else { places } {
         let root = if place.is_empty() { cwd.to_path_buf() } else { resolve(cwd, place) };
-        if root.is_file() {
+        if let Err(e) = check_place(view, &root) {
+            searched.missed.push(format!("{e:#}"));
+            continue;
+        }
+        if !root.is_dir() {
             let name = if one { root.file_name().unwrap_or_default().to_string_lossy().to_string() } else { place.to_string() };
-            files.push((root, name));
+            files.push(Candidate { path: root, name, named: true });
             continue;
         }
         let (below, walk_cut) = files_below(&root, view);
-        cut |= walk_cut;
-        for file in below {
-            let inner = file.strip_prefix(&root).unwrap_or(&file).display().to_string();
+        searched.cut |= walk_cut;
+        for path in below {
+            let inner = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
             let name = if one { inner } else { format!("{}/{inner}", place.trim_end_matches('/')) };
-            files.push((file, name));
+            files.push(Candidate { path, name, named: false });
         }
     }
-    (files, cut)
+    let named: HashSet<PathBuf> = files.iter().filter(|file| file.named).map(|file| file.path.clone()).collect();
+    let mut seen = HashSet::new();
+    files.retain(|file| seen.insert(file.path.clone()));
+    for file in &mut files {
+        file.named = named.contains(&file.path);
+    }
+    files
 }
 
 /// The lines to show for the matches `hits` of a file with `context` lines around each, as
@@ -119,62 +167,67 @@ fn block(found: &Found, context: usize, room: usize) -> String {
     out.join("\n")
 }
 
-/// The files with a match, in the order of the walk.
-fn search(cwd: &Path, view: &View, asked: &Asked) -> Result<(Vec<Found>, bool)> {
+/// Searches the places of the call. The files with a match are in the order of the walk.
+fn search(cwd: &Path, view: &View, asked: &Asked) -> Result<Searched> {
     let regex = regex::Regex::new(&asked.pattern).with_context(|| format!("not a valid regular expression: {}", asked.pattern))?;
     let include = match &asked.include {
         Some(glob) => Some(globset::GlobBuilder::new(glob).build()?.compile_matcher()),
         None => None,
     };
-    let (files, walk_cut) = files_of(cwd, view, asked);
-    let named = files.len() == 1 && asked.paths.len() < 2 && asked.path.as_ref().is_some_and(|p| resolve(cwd, p).is_file());
-    let mut found: Vec<Found> = Vec::new();
-    for (file, name) in files {
+    let places = asked.places();
+    let mut searched = Searched::default();
+    for file in files_of(cwd, view, &places, &mut searched) {
         if let Some(m) = &include
-            && !m.is_match(file.file_name().unwrap_or_default())
-            && !m.is_match(&name)
+            && !m.is_match(file.path.file_name().unwrap_or_default())
+            && !m.is_match(&file.name)
         {
+            if file.named {
+                searched.missed.push(format!("include leaves out {}", file.path.display()));
+            }
             continue;
         }
-        // A named file that cannot be read says why. A file of a walk that cannot is left out.
-        let (bytes, _) = match read_bounded(view, &file) {
-            Ok(read) => read,
-            Err(e) if named => return Err(e),
+        let text = match text_of(view, &file.path) {
+            Ok((text, _)) => text,
+            Err(e) if file.named => {
+                searched.missed.push(format!("{e:#}"));
+                continue;
+            }
             Err(_) => continue,
         };
-        if bytes.iter().take(8000).any(|b| *b == 0) {
-            continue;
-        }
-        let lines: Vec<String> = String::from_utf8_lossy(&bytes).lines().map(String::from).collect();
+        let lines: Vec<String> = text.lines().map(String::from).collect();
         let hits: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| regex.is_match(line)).map(|(n, _)| n).collect();
         if !hits.is_empty() {
-            found.push(Found { name, lines, hits });
+            searched.found.push(Found { name: file.name, lines, hits });
         }
     }
-    Ok((found, walk_cut))
+    if searched.missed.len() >= places.len().max(1) {
+        bail!("{}", searched.missed.join("; "));
+    }
+    Ok(searched)
 }
 
 pub fn grep(cwd: &Path, view: &View, args: &Value) -> Result<String> {
     let asked: Asked = serde_json::from_value(args.clone()).context("the arguments of grep")?;
-    let (found, walk_cut) = search(cwd, view, &asked)?;
+    let searched = search(cwd, view, &asked)?;
+    let (found, notes) = (&searched.found, searched.notes());
     let total: usize = found.iter().map(|f| f.hits.len()).sum();
     if total == 0 {
-        return Ok(format!("No matches found{}", walk_note(walk_cut)));
+        return Ok(format!("No matches found{notes}"));
     }
     let noun = if total == 1 { "match" } else { "matches" };
     let in_files = format!("{total} {noun} in {} {}", found.len(), if found.len() == 1 { "file" } else { "files" });
     match asked.output {
-        Output::Count => Ok(format!("{in_files}{}", walk_note(walk_cut))),
+        Output::Count => Ok(format!("{in_files}{notes}")),
         Output::Files => {
             let list: Vec<String> = found.iter().map(|f| format!("{}: {}", f.name, f.hits.len())).collect();
-            Ok(format!("{in_files}:\n\n{}{}", list.join("\n"), walk_note(walk_cut)))
+            Ok(format!("{in_files}:\n\n{}{notes}", list.join("\n")))
         }
         Output::Lines => {
-            let most = asked.limit.unwrap_or(MOST_MATCHES).clamp(1, MOST_MATCHES);
-            let context = asked.context.min(MOST_CONTEXT);
+            let most = asked.limit.map_or(MOST_MATCHES, whole).clamp(1, MOST_MATCHES);
+            let context = asked.context.map_or(0, whole).min(MOST_CONTEXT);
             let mut room = most;
             let mut body = Vec::new();
-            for file in &found {
+            for file in found {
                 if room == 0 {
                     break;
                 }
@@ -182,14 +235,11 @@ pub fn grep(cwd: &Path, view: &View, args: &Value) -> Result<String> {
                 room = room.saturating_sub(file.hits.len());
             }
             let shown = total.min(most);
+            let body = body.join("\n\n");
             if total > shown {
-                return Ok(format!(
-                    "{total} {noun}, the first {shown} shown:\n\n{}\n\n[cut: narrow the pattern, the path or include to see the others.]{}",
-                    body.join("\n\n"),
-                    walk_note(walk_cut)
-                ));
+                return Ok(format!("{total} {noun}, the first {shown} shown:\n\n{body}\n\n[cut: narrow the pattern, the path or include to see the others.]{notes}"));
             }
-            Ok(format!("{total} {noun}:\n\n{}{}", body.join("\n\n"), walk_note(walk_cut)))
+            Ok(format!("{total} {noun}:\n\n{body}{notes}"))
         }
     }
 }
@@ -257,6 +307,73 @@ mod tests {
         // A wrong form is refused with its name.
         let error = format!("{:#}", grep(&dir, &View::default(), &json!({"pattern": "one", "output": "table"})).unwrap_err());
         assert!(error.contains("the arguments of grep") && error.contains("table"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_searched_is_named_and_never_reads_as_a_search_without_a_match() {
+        let dir = folder();
+        std::fs::write(dir.join("docs/logo.bin"), b"one\0two").unwrap();
+        let failure = |args: Value| format!("{:#}", grep(&dir, &View::default(), &args).unwrap_err());
+        // The only place: the call fails, whatever form of the result it asks for.
+        for args in [json!({"pattern": "one", "path": "gone"}), json!({"pattern": "one", "paths": ["gone"]}), json!({"pattern": "one", "path": "gone/a.kt", "output": "count"})] {
+            assert!(failure(args.clone()).contains("not found"), "{args}");
+        }
+        assert!(failure(json!({"pattern": "one", "path": "docs/logo.bin"})).contains("is a binary file"));
+        let both = failure(json!({"pattern": "one", "paths": ["gone", "lost"]}));
+        assert!(both.contains("/gone\"") && both.contains("/lost\""), "{both}");
+        // One of several: the others are searched, and the result names it, also without a match.
+        let note = format!("\n\n[not searched: cannot read \"{}\": not found]", dir.join("gone").display());
+        assert_eq!(run(&dir, json!({"pattern": "one", "paths": ["docs/notes.md", "gone"]})), format!("1 match:\n\ndocs/notes.md\n1: one{note}"));
+        assert_eq!(run(&dir, json!({"pattern": "one", "paths": ["gone", "docs"], "output": "count"})), format!("1 match in 1 file{note}"));
+        assert_eq!(run(&dir, json!({"pattern": "nothing-here", "paths": ["gone", "docs"]})), format!("No matches found{note}"));
+        // A named file that include leaves out was not searched either.
+        assert!(failure(json!({"pattern": "one", "path": "docs/notes.md", "include": "*.kt"})).contains("include leaves out"));
+        // A named file keeps its note in any order, also when a folder of the call holds it.
+        for paths in [["docs", "docs/notes.md"], ["docs/notes.md", "docs"]] {
+            let left_out = run(&dir, json!({"pattern": "one", "paths": paths, "include": "*.kt"}));
+            assert!(left_out.starts_with("No matches found\n\n[not searched: include leaves out"), "{paths:?}: {left_out}");
+        }
+        for paths in [["docs", "docs/logo.bin"], ["docs/logo.bin", "docs"]] {
+            let binary = run(&dir, json!({"pattern": "one", "paths": paths, "output": "count"}));
+            assert!(binary.starts_with("1 match in 1 file\n\n[not searched: ") && binary.contains("is a binary file"), "{paths:?}: {binary}");
+        }
+        // A walk leaves a binary file out, and a place that holds nothing is no failure.
+        std::fs::create_dir(dir.join("empty")).unwrap();
+        assert_eq!(run(&dir, json!({"pattern": "one", "path": "docs", "output": "count"})), "1 match in 1 file");
+        assert_eq!(run(&dir, json!({"pattern": "one", "path": "empty"})), "No matches found");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_call_with_path_and_paths_searches_all_of_them() {
+        let dir = folder();
+        let all = run(&dir, json!({"pattern": "one", "path": "docs", "paths": ["src/deep"], "output": "files"}));
+        assert_eq!(all, "2 matches in 2 files:\n\ndocs/notes.md: 1\nsrc/deep/b.kt: 1");
+        // An empty place beside others is none, and a file in two places counts once.
+        for (path, paths) in [("", json!(["docs"])), ("docs", json!(["docs", ""])), ("docs/notes.md", json!(["./docs"]))] {
+            let found = run(&dir, json!({"pattern": "one", "path": path, "paths": paths, "output": "files"}));
+            assert!(found.starts_with("1 match in 1 file:\n\n") && found.ends_with("notes.md: 1"), "{path} {paths}: {found}");
+        }
+        assert_eq!(run(&dir, json!({"pattern": "one", "paths": ["src", "src/deep"], "output": "count"})), "3 matches in 2 files");
+        assert_eq!(run(&dir, json!({"pattern": "one", "path": "", "output": "count"})), "4 matches in 3 files");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_numbers_of_a_call_can_have_each_form_that_the_schema_allows() {
+        let dir = folder();
+        let shown = |limit: Value| run(&dir, json!({"pattern": "one", "path": "src", "limit": limit}));
+        for two in [json!(2), json!(2.0), json!(2.9)] {
+            assert!(shown(two.clone()).starts_with("3 matches, the first 2 shown:"), "{two}");
+        }
+        for least in [json!(0), json!(-1), json!(-0.5)] {
+            assert!(shown(least.clone()).starts_with("3 matches, the first 1 shown:"), "{least}");
+        }
+        assert!(shown(json!(1e30)).starts_with("3 matches:"));
+        let around = |context: Value| run(&dir, json!({"pattern": "end", "path": "src/a.kt", "context": context}));
+        assert_eq!(around(json!(1.0)), "1 match:\n\na.kt\n6- val y = two()\n7: // end");
+        assert_eq!(around(json!(-3)), "1 match:\n\na.kt\n7: // end");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
