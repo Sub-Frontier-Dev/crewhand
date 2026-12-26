@@ -494,15 +494,15 @@ pub fn read_image(cwd: &Path, view: &View, args: &Value) -> Result<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use crate::tools::grep::grep;
     use serde_json::json;
 
-    fn folder() -> PathBuf {
-        folder_in(&std::env::temp_dir())
+    fn folder() -> Folder {
+        filled(Folder::new())
     }
 
-    fn folder_in(base: &Path) -> PathBuf {
-        let dir = base.join(format!("crewhand-fs-{}", uuid::Uuid::new_v4().simple()));
+    fn filled(dir: Folder) -> Folder {
         std::fs::create_dir_all(dir.join("src/deep")).unwrap();
         std::fs::write(dir.join("src/a.kt"), "class A\nfun a() = 1\n").unwrap();
         std::fs::write(dir.join("src/deep/b.kt"), "class B\n").unwrap();
@@ -522,7 +522,6 @@ mod tests {
         assert!(cut.chars().count() < 2200 && cut.contains("[cut: the answer reached 2000 characters") && cut.ends_with("and these files in another call: c.txt]"), "{cut}");
         let one = read(&dir, &View::default(), &json!({"file_path": "a.txt"}), 0, 500).unwrap();
         assert!(!one.contains("[cut:"), "the budget of a call is for several files");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -539,7 +538,6 @@ mod tests {
         let refused = read(&dir, &View::default(), &json!({"file_path": "fifo"}), 0, 0).unwrap_err().to_string();
         assert!(refused.contains("not a regular file"), "a FIFO would block the read: {refused}");
         assert!(read(&dir, &View::default(), &json!({"file_path": "/dev/zero"}), 0, 0).unwrap_err().to_string().contains("not a regular file"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -567,7 +565,6 @@ mod tests {
         std::fs::write(dir.join("wide.txt"), format!("{}\nshort\n", "x".repeat(500))).unwrap();
         let wide = read_with(json!({"file_path": "wide.txt"}), 200);
         assert!(wide.contains("1: xxx") && wide.contains("(lines 1-1 of 2"), "{wide}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -587,7 +584,6 @@ mod tests {
         assert!(
             edit(&dir, &Places { view: &View::default(), work: &dir, tmp: None, writable: true }, &json!({"file_path": "x.txt", "old_string": "zzz", "new_string": "b"})).is_err()
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -644,7 +640,6 @@ mod tests {
         std::os::unix::fs::symlink(work.join("link"), work.join("link2")).unwrap();
         assert_eq!(resolved(&work.join("link2")), Some(ssh.join("id")));
         assert!(grep(&work, &view, &json!({"pattern": "plain", "path": root.to_str().unwrap()})).unwrap().contains("a.txt"));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -666,7 +661,6 @@ mod tests {
             assert_eq!(find(above).unwrap(), "work/a.txt");
             assert_eq!(search(above).unwrap(), "1 match in 1 file:\n\nwork/a.txt: 1");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -704,12 +698,11 @@ mod tests {
         }
         assert_eq!(resolved(&target), None);
         assert!(!view.shows(&target) && may_write(&target, &places).is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_read_takes_an_offset_and_a_limit_of_any_size() {
-        let dir = folder_in(&std::env::temp_dir());
+        let dir = folder();
         let part = |offset: f64, limit: Option<f64>| read(&dir, &View::default(), &serde_json::json!({"file_path": "notes.md", "offset": offset, "limit": limit}), 0, 0).unwrap();
         let rest = part(2.0, Some(1e30));
         assert!(rest.contains("\n2: two\n3: three\n") && !rest.contains("1: one"), "{rest}");
@@ -717,12 +710,11 @@ mod tests {
             assert!(part(offset, limit).contains("is past the end: the file has 3 lines"), "{offset} {limit:?}");
         }
         assert!(part(-5.0, Some(-5.0)).contains("\n1: one\n(lines 1-1 of 3."), "the first line at least");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn glob_names_a_folder_that_it_cannot_search() {
-        let dir = folder_in(&std::env::temp_dir());
+        let dir = folder();
         std::fs::write(dir.join("a.txt"), "x\n").unwrap();
         std::fs::create_dir(dir.join("empty")).unwrap();
         let find = |path: &str| glob(&dir, &View::default(), &serde_json::json!({"pattern": "*.txt", "path": path})).map_err(|e| format!("{e:#}"));
@@ -731,12 +723,11 @@ mod tests {
         assert!(find("a.txt").unwrap_err().contains("is a file, not a folder"));
         assert_eq!(find("empty").unwrap(), "No files found");
         assert!(find(".").unwrap().contains("a.txt"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn writes_stay_in_the_work_folder_and_tmp() {
-        let dir = folder_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
+        let dir = filled(Folder::named(&Path::new(env!("CARGO_MANIFEST_DIR")).join("target"), "test"));
         let work = dir.join("src");
         let places = Places { view: &View::default(), work: &work, tmp: None, writable: true };
         let ok = |p: &str| may_write(&resolve(&work, p), &places).is_ok();
@@ -752,7 +743,6 @@ mod tests {
         let with_own = Places { view: &View::default(), work: &work, tmp: Some(&own), writable: true };
         assert!(may_write(&own.join("x/y.txt"), &with_own).is_ok());
         assert!(may_write(Path::new("/tmp/crewhand-not-own.txt"), &with_own).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -773,7 +763,6 @@ mod tests {
         assert!(read_image(&dir, &View::default(), &json!({"file_path": "p.png"})).unwrap().1.starts_with("data:image/png;base64,"));
         assert!(read_image(&dir, &View::default(), &json!({"file_path": "notes.md"})).is_err());
         assert_eq!(grep(&dir, &View::default(), &json!({"pattern": "nothing-here"})).unwrap(), "No matches found");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn git(dir: &Path, args: &[&str]) {
@@ -798,7 +787,6 @@ mod tests {
         assert!(found.contains("d.kt\n1: class D"), "{found}");
         let found = grep(&dir, &View::default(), &json!({"pattern": "^class"})).unwrap();
         assert!(found.starts_with("2 matches:") && !found.contains("class C") && !found.contains("class D"), "{found}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -830,7 +818,5 @@ mod tests {
         check(&plain);
         check(&repo);
         check(&ignored);
-        std::fs::remove_dir_all(plain).unwrap();
-        std::fs::remove_dir_all(repo).unwrap();
     }
 }

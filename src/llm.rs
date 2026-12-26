@@ -366,44 +366,27 @@ pub(crate) async fn complete(client: &reqwest::Client, endpoint: &Endpoint, body
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Reply, http as headed, serve};
     use serde_json::json;
 
     /// A server that answers the requests in turn with the raw HTTP answers of `answers`, and
     /// counts them.
     async fn server(answers: Vec<String>) -> (Endpoint, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        let url = serve(move |_| Reply::Send(answers.get(seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst)).cloned().unwrap_or_default())).await;
         let endpoint = Endpoint {
             name: "paid".into(),
-            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            base_url: format!("{url}/v1"),
             idle_timeout_ms: 5000,
             retry: crate::config::Retry { max: 2, first_delay_ms: 10, max_delay_ms: 20, max_server_wait_ms: 5000 },
             ..Endpoint::default()
         };
-        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = count.clone();
-        tokio::spawn(async move {
-            for answer in answers {
-                let Ok((mut socket, _)) = listener.accept().await else { return };
-                let mut buffer = [0u8; 65536];
-                #[expect(clippy::let_underscore_must_use, reason = "the test server answers the same whatever the request holds")]
-                let _ = socket.read(&mut buffer).await;
-                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                socket.write_all(answer.as_bytes()).await.unwrap();
-                #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-                let _ = socket.shutdown().await;
-            }
-        });
         (endpoint, count)
     }
 
     fn http(status: &str, kind: &str, body: &str) -> String {
         headed(status, kind, "", body)
-    }
-
-    /// An answer with more header lines, each ending in `\r\n`.
-    fn headed(status: &str, kind: &str, headers: &str, body: &str) -> String {
-        format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
     }
 
     fn unserved(error: &anyhow::Error) -> Option<&Unserved> {
@@ -419,20 +402,9 @@ mod tests {
     /// A server that sends `answer` to each request and then keeps the connection open without
     /// another byte.
     async fn stalled(answer: String) -> Endpoint {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let mut buffer = [0u8; 65536];
-                #[expect(clippy::let_underscore_must_use, reason = "the test server answers the same whatever the request holds")]
-                let _ = socket.read(&mut buffer).await;
-                socket.write_all(answer.as_bytes()).await.unwrap();
-                held.push(socket);
-            }
-        });
-        Endpoint { name: "paid".into(), base_url, idle_timeout_ms: 1000, retry: crate::config::Retry { max: 0, ..Default::default() }, ..Endpoint::default() }
+        let url = serve(move |_| Reply::Hold(answer.clone())).await;
+        let retry = crate::config::Retry { max: 0, ..Default::default() };
+        Endpoint { name: "paid".into(), base_url: format!("{url}/v1"), idle_timeout_ms: 1000, retry, ..Endpoint::default() }
     }
 
     #[tokio::test]

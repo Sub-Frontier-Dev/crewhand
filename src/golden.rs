@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::agent::{Agent, Profile, Shared, Stop};
 use crate::config::{Compaction, Config, ContinueAfterLimit, HookEvent, HookSpec, McpServer, Model, Role, ToolSpec};
 use crate::hooks::{Extension, FromConfig};
 use crate::session::{Session, read_text};
+use crate::testing::{Folder, Reply, http, serve, stream, tool_calls};
 
 /// What a scripted model answers at one step: tool calls, a text, or an error status.
 /// `prompt` is the number of prompt tokens that the answer reports.
@@ -26,25 +26,6 @@ struct Script {
 }
 
 type Bodies = Arc<Mutex<Vec<(String, Value)>>>;
-
-async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Value> {
-    let mut raw = Vec::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let n = socket.read(&mut buffer).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        raw.extend_from_slice(&buffer[..n]);
-        let text = String::from_utf8_lossy(&raw).to_string();
-        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-            let length: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
-            if rest.len() >= length {
-                return rest.get(..length).and_then(|body| serde_json::from_str(body).ok());
-            }
-        }
-    }
-}
 
 fn system_of(body: &Value) -> String {
     body["messages"][0]["content"].as_str().unwrap_or("").to_string()
@@ -61,28 +42,18 @@ fn job_in(body: &Value) -> String {
         .unwrap_or_default()
 }
 
-async fn model_server(listener: tokio::net::TcpListener, script: Arc<Script>, bodies: Bodies) {
-    loop {
-        let Ok((mut socket, _)) = listener.accept().await else { return };
-        let script = script.clone();
-        let bodies = bodies.clone();
-        tokio::spawn(async move {
-            let Some(body) = read_request(&mut socket).await else { return };
-            let helper = system_of(&body).contains("You are a helper.");
-            let who = if helper { "helper" } else { "lead" };
-            bodies.lock().unwrap().push((who.to_string(), body.clone()));
-            let step = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").count();
-            let answer = scripted(&script, &body, helper, step);
-            if helper {
-                // The helper answers late, so that the steps of the lead come in one order.
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
-            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-            let _ = socket.write_all(reply(&answer, &body, step).as_bytes()).await;
-            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-            let _ = socket.shutdown().await;
-        });
-    }
+async fn model_server(script: Script, bodies: Bodies) -> String {
+    serve(move |request| {
+        let body = request.body;
+        let helper = system_of(&body).contains("You are a helper.");
+        let who = if helper { "helper" } else { "lead" };
+        bodies.lock().unwrap().push((who.to_string(), body.clone()));
+        let step = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "assistant").count();
+        let answer = reply(&scripted(&script, &body, helper, step), &body, step);
+        // The helper answers late, so that the steps of the lead come in one order.
+        if helper { Reply::Late(Duration::from_millis(300), answer) } else { Reply::Send(answer) }
+    })
+    .await
 }
 
 fn scripted(script: &Script, body: &Value, helper: bool, step: usize) -> Value {
@@ -101,23 +72,14 @@ fn scripted(script: &Script, body: &Value, helper: bool, step: usize) -> Value {
 fn reply(answer: &Value, body: &Value, step: usize) -> String {
     if let Some(status) = answer["status"].as_u64() {
         let text = answer["body"].as_str().unwrap_or("");
-        return format!("HTTP/1.1 {status} Error\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+        return http(&format!("{status} Error"), "text/plain", "", text);
     }
     let mut delta = json!({"role": "assistant"});
     let finish = match answer.get("calls") {
         Some(list) => {
             let job = job_in(body);
-            let calls: Vec<Value> = list
-                .as_array()
-                .unwrap()
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    let args = c[1].as_str().map_or_else(|| c[1].to_string(), str::to_string).replace("$JOB", &job);
-                    json!({"index": i, "id": format!("c{step}-{i}"), "type": "function", "function": {"name": c[0], "arguments": args}})
-                })
-                .collect();
-            delta["tool_calls"] = json!(calls);
+            let call = |c: &Value| (c[0].as_str().unwrap().to_string(), c[1].as_str().map_or_else(|| c[1].to_string(), str::to_string).replace("$JOB", &job));
+            delta["tool_calls"] = tool_calls(&format!("c{step}-"), list.as_array().unwrap().iter().map(call));
             "tool_calls"
         }
         None => {
@@ -131,42 +93,28 @@ fn reply(answer: &Value, body: &Value, step: usize) -> String {
     let prompt = answer["prompt"].as_u64().unwrap_or(10);
     // As a router does: each chunk names the model that answered and the provider that served it.
     let (model, provider) = (format!("{}-2026", body["model"].as_str().unwrap_or("")), "scripted");
-    let events = format!(
-        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+    stream(&[
         json!({"model": model, "provider": provider, "choices": [{"index": 0, "delta": delta}]}),
-        json!({"model": model, "provider": provider, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": prompt, "completion_tokens": 3}})
-    );
-    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}")
+        json!({"model": model, "provider": provider, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": {"prompt_tokens": prompt, "completion_tokens": 3}}),
+    ])
 }
 
-async fn mcp_server(listener: tokio::net::TcpListener) {
-    loop {
-        let Ok((mut socket, _)) = listener.accept().await else { return };
-        tokio::spawn(async move {
-            let Some(message) = read_request(&mut socket).await else { return };
-            let id = message["id"].clone();
-            let result = match message["method"].as_str().unwrap_or("") {
-                "initialize" => json!({"protocolVersion": "2025-03-26", "capabilities": {"tools": {}, "resources": {}}, "instructions": "FAKE MCP: use lookup."}),
-                "tools/list" => {
-                    json!({"tools": [{"name": "lookup", "description": "Look up a name.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}]})
-                }
-                "tools/call" => json!({"content": [{"type": "text", "text": format!("LOOKUP {}", message["params"]["arguments"])}], "isError": false}),
-                "resources/list" => json!({"resources": [{"uri": "x://a", "name": "a"}]}),
-                "resources/read" => json!({"contents": [{"uri": message["params"]["uri"], "text": "RESOURCE A"}]}),
-                _ => Value::Null,
-            };
-            let reply = if id.is_null() {
-                "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-            } else {
-                let text = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
-                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
-            };
-            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-            let _ = socket.write_all(reply.as_bytes()).await;
-            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-            let _ = socket.shutdown().await;
-        });
+fn mcp_answer(message: &Value) -> Reply {
+    let id = &message["id"];
+    let result = match message["method"].as_str().unwrap_or("") {
+        "initialize" => json!({"protocolVersion": "2025-03-26", "capabilities": {"tools": {}, "resources": {}}, "instructions": "FAKE MCP: use lookup."}),
+        "tools/list" => {
+            json!({"tools": [{"name": "lookup", "description": "Look up a name.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}]})
+        }
+        "tools/call" => json!({"content": [{"type": "text", "text": format!("LOOKUP {}", message["params"]["arguments"])}], "isError": false}),
+        "resources/list" => json!({"resources": [{"uri": "x://a", "name": "a"}]}),
+        "resources/read" => json!({"contents": [{"uri": message["params"]["uri"], "text": "RESOURCE A"}]}),
+        _ => Value::Null,
+    };
+    if id.is_null() {
+        return Reply::Send(http("202 Accepted", "application/json", "", ""));
     }
+    Reply::Send(http("200 OK", "application/json", "", &json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()))
 }
 
 /// An orchestrator as programs of the config: a `before_tool` hook that denies a path in `/x/`,
@@ -253,7 +201,7 @@ static HOME: Once = Once::new();
 /// One home folder for all tests, without instruction files or skills of the user.
 fn hermetic_home() {
     HOME.call_once(|| {
-        let home = std::env::temp_dir().join(format!("crewhand-golden-home-{}", std::process::id()));
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/golden-home");
         std::fs::create_dir_all(&home).unwrap();
         // SAFETY: this runs once, before the first golden scenario starts a worker. Another test
         // thread that reads the environment at the same moment can still race with the write, which
@@ -299,10 +247,10 @@ fn normalize(text: &str, root: &Path) -> String {
     out
 }
 
-fn folders(scenario: &Scenario) -> (PathBuf, PathBuf, PathBuf) {
-    let root = std::env::temp_dir().join(format!("crewhand-golden-{}-{}", scenario.name, uuid::Uuid::new_v4().simple()));
+fn folders(scenario: &Scenario) -> (Folder, PathBuf, PathBuf) {
+    // A long result is cut by its length with the path in it, so a name of another length changes a golden.
+    let root = Folder::named(&std::env::temp_dir(), &format!("golden-{}", scenario.name));
     std::fs::create_dir_all(root.join("work/sub")).unwrap();
-    let root = root.canonicalize().unwrap();
     let work = root.join("work");
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -328,17 +276,11 @@ fn folders(scenario: &Scenario) -> (PathBuf, PathBuf, PathBuf) {
 /// The model server and the MCP server of a scenario, and the shared state of its worker, with the
 /// bodies of the requests that the model server gets.
 async fn worker(scenario: &Scenario, root: &Path, work: &Path, bin: &Path) -> (Arc<Shared>, Bodies) {
-    let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let model_url = format!("http://{}/v1", model.local_addr().unwrap());
-    let mcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mcp_url = format!("http://{}/mcp", mcp.local_addr().unwrap());
-    let script_data = Arc::new(Script {
-        lead: serde_json::from_str(scenario.lead).unwrap(),
-        helper: if scenario.helper.is_empty() { Vec::new() } else { serde_json::from_str(scenario.helper).unwrap() },
-    });
+    let script =
+        Script { lead: serde_json::from_str(scenario.lead).unwrap(), helper: if scenario.helper.is_empty() { Vec::new() } else { serde_json::from_str(scenario.helper).unwrap() } };
     let bodies: Bodies = Arc::new(Mutex::new(Vec::new()));
-    tokio::spawn(model_server(model, script_data, bodies.clone()));
-    tokio::spawn(mcp_server(mcp));
+    let model_url = format!("{}/v1", model_server(script, bodies.clone()).await);
+    let mcp_url = format!("{}/mcp", serve(|request| mcp_answer(&request.body)).await);
 
     let env = Env { root: root.to_path_buf(), bin: bin.to_path_buf(), mcp_url };
     let mut config = base_config(&model_url);
@@ -397,10 +339,7 @@ async fn run(scenario: &Scenario) -> String {
         "results": results,
         "answers_file": std::fs::read_to_string(root.join("plan.answers.md")).unwrap_or_default(),
     });
-    let text = normalize(&serde_json::to_string_pretty(&golden).unwrap(), &root);
-    #[expect(clippy::let_underscore_must_use, reason = "a folder that stays behind does not change the result of the test")]
-    let _ = std::fs::remove_dir_all(&root);
-    text
+    normalize(&serde_json::to_string_pretty(&golden).unwrap(), &root)
 }
 
 async fn check(scenario: Scenario) {

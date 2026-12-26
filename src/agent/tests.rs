@@ -3,7 +3,8 @@
 
 use super::*;
 use std::sync::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::testing::{Folder, Reply, serve, stream, tool_calls, tool_texts};
 
 fn coder(choice: Choice) -> Profile {
     Profile { helper: false, choice, persona: "You are a coder.".into(), hidden: Vec::new(), skill_dirs: Vec::new() }
@@ -13,62 +14,37 @@ type Decide = fn(&Value, usize) -> (Value, &'static str, u64);
 
 /// A model server whose answer `decide` gives from the body and the number of the request:
 /// the delta, the finish reason and the prompt tokens.
-async fn scripted_model(listener: tokio::net::TcpListener, bodies: Arc<Mutex<Vec<Value>>>, decide: Decide) {
-    loop {
-        let Ok((mut socket, _)) = listener.accept().await else { return };
-        let mut raw = Vec::new();
-        let mut buffer = [0u8; 65536];
-        let body = loop {
-            let n = socket.read(&mut buffer).await.unwrap();
-            raw.extend_from_slice(&buffer[..n]);
-            let text = String::from_utf8_lossy(&raw).to_string();
-            if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                let length: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
-                if rest.len() >= length {
-                    break serde_json::from_str::<Value>(rest.get(..length).unwrap()).unwrap();
-                }
-            }
-        };
-        let number = bodies.lock().unwrap().len();
-        let (delta, finish, prompt) = decide(&body, number);
-        bodies.lock().unwrap().push(body);
+async fn scripted_model(bodies: Arc<Mutex<Vec<Value>>>, decide: Decide) -> String {
+    serve(move |request| {
+        let mut bodies = bodies.lock().unwrap();
+        let (delta, finish, prompt) = decide(&request.body, bodies.len());
+        bodies.push(request.body);
         // Reasoning counts four characters to the token, as plain English does.
         let reasoning = delta["reasoning_content"].as_str().map_or(0, |r| r.len() as u64 / 4);
         let usage = json!({"prompt_tokens": prompt, "completion_tokens": reasoning + 1, "completion_tokens_details": {"reasoning_tokens": reasoning}});
-        let events = format!(
-            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-            json!({"choices": [{"index": 0, "delta": delta}]}),
-            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage})
-        );
-        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}");
-        socket.write_all(answer.as_bytes()).await.unwrap();
-        #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-        let _ = socket.shutdown().await;
-    }
+        Reply::Send(stream(&[json!({"choices": [{"index": 0, "delta": delta}]}), json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage})]))
+    })
+    .await
 }
 
 fn calls(list: &[(&str, &str)]) -> Value {
-    let calls: Vec<Value> =
-        list.iter().enumerate().map(|(i, (name, args))| json!({"index": i, "id": format!("c{i}"), "type": "function", "function": {"name": name, "arguments": args}})).collect();
-    json!({"tool_calls": calls})
+    json!({"tool_calls": tool_calls("c", list.iter().map(|(name, args)| (name.to_string(), args.to_string())))})
 }
 
 /// An agent on a scripted model, in a new folder with a file of `big` characters.
-async fn scripted_agent(decide: Decide, window: Option<u64>, big: usize) -> (Agent, Arc<Mutex<Vec<Value>>>, PathBuf) {
+async fn scripted_agent(decide: Decide, window: Option<u64>, big: usize) -> (Agent, Arc<Mutex<Vec<Value>>>, Folder) {
     scripted_agent_with(decide, window, big, |_| {}).await
 }
 
-async fn scripted_agent_with(decide: Decide, window: Option<u64>, big: usize, edit: fn(&mut Config)) -> (Agent, Arc<Mutex<Vec<Value>>>, PathBuf) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+async fn scripted_agent_with(decide: Decide, window: Option<u64>, big: usize, edit: fn(&mut Config)) -> (Agent, Arc<Mutex<Vec<Value>>>, Folder) {
     let bodies = Arc::new(Mutex::new(Vec::new()));
-    tokio::spawn(scripted_model(listener, bodies.clone(), decide));
-    let root = std::env::temp_dir().join(format!("crewhand-agent-{}", uuid::Uuid::new_v4().simple())).canonicalize_or_make();
+    let url = scripted_model(bodies.clone(), decide).await;
+    let root = Folder::new();
     let line = format!("{}\n", "b".repeat(99));
     std::fs::write(root.join("big.txt"), line.repeat(big / 100)).unwrap();
     std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
     let mut config = Config::default();
-    config.endpoint.base_url = format!("http://{address}/v1");
+    config.endpoint.base_url = format!("{url}/v1");
     config.endpoint.idle_timeout_ms = 10_000;
     if let Some(window) = window {
         let compaction = Some(crate::config::Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: None });
@@ -103,20 +79,10 @@ async fn scripted_agent_with(decide: Decide, window: Option<u64>, big: usize, ed
     (agent, bodies, root)
 }
 
-trait MakeDir {
-    fn canonicalize_or_make(self) -> PathBuf;
-}
-impl MakeDir for PathBuf {
-    fn canonicalize_or_make(self) -> PathBuf {
-        std::fs::create_dir_all(&self).unwrap();
-        self.canonicalize().unwrap()
-    }
-}
-
 #[tokio::test]
 async fn a_model_that_repeats_one_call_gets_notes_then_a_refusal() {
     // The model calls todo_write with the same arguments until a result says "Not run".
-    let (mut agent, bodies, root) = scripted_agent(
+    let (mut agent, bodies, _root) = scripted_agent(
         |body, _| {
             let refused = body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool" && m["content"].as_str().unwrap_or("").starts_with("Not run"));
             if refused { (json!({"content": "done"}), "stop", 10) } else { (calls(&[("todo_write", r#"{"todos": []}"#)]), "tool_calls", 10) }
@@ -136,11 +102,6 @@ async fn a_model_that_repeats_one_call_gets_notes_then_a_refusal() {
     // The gentle note comes right after the result of the 3rd call.
     let messages = bodies[3]["messages"].as_array().unwrap();
     assert_eq!(messages.last().unwrap()["content"], Text::RepeatGentle.default_text());
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-fn tool_texts(body: &Value) -> Vec<String> {
-    body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap().to_string()).collect()
 }
 
 #[tokio::test]
@@ -157,23 +118,21 @@ async fn a_malformed_call_is_a_tool_error_and_the_model_calls_again() {
     let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
     let again = replay.history.iter().map(|h| h.message.json()).find(|m| m["role"] == "assistant").unwrap();
     assert_eq!(again["tool_calls"][0]["function"]["arguments"], "{}", "{again}");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn malformed_calls_in_a_row_end_the_turn() {
-    let (mut agent, bodies, root) = scripted_agent(|_, _| (calls(&[("bash", r#"{"command": "ls"#)]), "tool_calls", 10), None, 10).await;
+    let (mut agent, bodies, _root) = scripted_agent(|_, _| (calls(&[("bash", r#"{"command": "ls"#)]), "tool_calls", 10), None, 10).await;
     match agent.run_turn(None).await {
         Err(Stop::Malformed(text)) => assert!(text.starts_with("MALFORMED_RESPONSE: Tool call \"bash\": ") && text.contains("Received arguments:\n{\"command\": \"ls"), "{text}"),
         _ => panic!("the turn did not end at the malformed calls"),
     }
     assert_eq!(bodies.lock().unwrap().len(), (Config::default().limits.malformed_in_row + 1) as usize);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn reads_of_one_answer_run_together_and_keep_their_order() {
-    let (mut agent, bodies, root) = scripted_agent(
+    let (mut agent, bodies, _root) = scripted_agent(
         |_, n| {
             if n == 0 {
                 (calls(&[("read", r#"{"file_path": "a.txt"}"#), ("glob", r#"{"pattern": "*.txt"}"#), ("read", r#"{"paths": ["a.txt", "nope.txt"]}"#)]), "tool_calls", 10)
@@ -197,7 +156,6 @@ async fn reads_of_one_answer_run_together_and_keep_their_order() {
     assert!(texts[2].contains("1: alpha") && texts[2].contains("<error>cannot read"));
     let reads = |n: &str| Tool::parse(n).unwrap().access() == Access::Read;
     assert!(reads("mcp__web__code_search") && !reads("bash") && !reads("edit"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -232,7 +190,6 @@ async fn compaction_prunes_long_results_then_summarizes() {
     );
     let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
     assert!(replay.history[0].message.json()["content"].as_str().unwrap().starts_with(Text::CompactionPreamble.default_text()));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -260,7 +217,6 @@ async fn a_compaction_whose_summary_fails_still_has_its_end_in_the_session() {
         let (starts, ends) = (of("compaction/start"), of("compaction/end"));
         assert_eq!((starts.len(), ends.len()), (1, 1), "case {case}");
         assert_eq!((&ends[0]["compactionId"], &ends[0]["failed"]), (&starts[0]["compactionId"], &json!(true)), "case {case}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -309,9 +265,8 @@ async fn the_compaction_hooks_add_instructions_for_the_summary_and_a_message_aft
     assert!(facts < users.len() - 1);
     let seen = |name: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(root.join(name)).unwrap()).unwrap();
     let session = agent.session.id.clone();
-    assert_eq!(seen("before.json"), json!({"event": "before_compact", "session_id": session, "cwd": root}));
-    assert_eq!(seen("after.json"), json!({"event": "after_compact", "session_id": session, "cwd": root, "summary": "SUMMARY-1"}));
-    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(seen("before.json"), json!({"event": "before_compact", "session_id": session, "cwd": *root}));
+    assert_eq!(seen("after.json"), json!({"event": "after_compact", "session_id": session, "cwd": *root, "summary": "SUMMARY-1"}));
 }
 
 #[tokio::test]
@@ -351,7 +306,6 @@ async fn a_call_that_a_hook_corrects_runs_and_is_recorded_as_it_ran() {
     assert_eq!(ran, [json!({"file_path": "a.txt"}), Value::Null, Value::Null], "only a call that ran otherwise records its arguments");
     let call = records.iter().find(|r| r["type"] == "tool/call").unwrap();
     assert_eq!(call["data"]["arguments"], r#"{"file_path": "missing.txt"}"#, "the call stays as the model wrote it");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -377,7 +331,6 @@ async fn a_wrong_argument_name_with_one_reading_runs_and_the_guard_sees_the_righ
     let records: Vec<Value> = crate::session::read_text(&file).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let ran: Vec<Value> = records.iter().filter(|r| r["type"] == "tool/result").map(|r| r["data"]["arguments"].clone()).collect();
     assert_eq!(ran, [json!({"file_path": "a.txt"}), Value::Null]);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -408,7 +361,6 @@ async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
             let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
             assert!(replay.history[0].message.json()["content"].as_str().unwrap().contains("SUMMARY-END"), "the next turn starts from the summary");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -447,7 +399,7 @@ async fn the_summary_request_repeats_the_request_of_the_agent() {
         _ => (json!({"content": "done"}), "stop", 30_000),
     };
     for (decide, window, end_above) in [(within, 10_000, None), (at_end, 200_000, Some(5_000))] {
-        let (mut agent, bodies, root) = scripted_agent_with(decide, Some(window), 20_000, efforts_and_each_read_whole).await;
+        let (mut agent, bodies, _root) = scripted_agent_with(decide, Some(window), 20_000, efforts_and_each_read_whole).await;
         agent.choice.effort = Some("high".into());
         let entry = &mut Arc::get_mut(&mut agent.shared).unwrap().config.models[0];
         entry.compaction.as_mut().unwrap().end_above_tokens = end_above;
@@ -464,13 +416,12 @@ async fn the_summary_request_repeats_the_request_of_the_agent() {
         assert_eq!(asked[..common], sent[..common], "{case}: the same start of the history");
         let text = summary["messages"].to_string();
         assert!(text.contains(&"b".repeat(99)) && !text.contains(compact::PRUNE_MARKER), "{case}: long results go whole into the summary");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
 #[tokio::test]
 async fn a_summary_that_calls_a_tool_is_asked_again_without_tools() {
-    let (mut agent, bodies, root) = scripted_agent(
+    let (mut agent, bodies, _root) = scripted_agent(
         |body, n| match (compact::is_summary_request(body), body["tool_choice"] == "none", n) {
             (true, true, _) => (json!({"content": "SUMMARY-2"}), "stop", 10),
             (true, false, _) => (calls(&[("read", r#"{"file_path": "a.txt"}"#)]), "tool_calls", 10),
@@ -488,7 +439,6 @@ async fn a_summary_that_calls_a_tool_is_asked_again_without_tools() {
     assert!(summaries[0].get("tool_choice").is_none() && summaries[1]["tool_choice"] == "none");
     assert!(bodies.last().unwrap()["messages"].to_string().contains("SUMMARY-2"), "the second answer is the summary");
     assert_eq!(agent.usage.requests, bodies.len() as u64, "both summary requests count");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -507,7 +457,6 @@ async fn a_notice_names_the_folders_of_the_worker_as_its_commands_see_them() {
         let text = agent.history.last().unwrap().message.json()["content"].as_str().unwrap().to_string();
         assert!(text.ends_with(shown) && !text.contains(&own.display().to_string()), "{text}");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -529,7 +478,6 @@ async fn a_helper_works_in_its_folder_and_comes_back_with_a_continued_session() 
     again.restore_helpers(&replay.helpers);
     assert_eq!(again.helpers.len(), 1);
     assert!(!again.helpers[0].running.load(Ordering::SeqCst), "a restored helper waits for a message");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// Whether a request body comes from the helper that the lead starts with "Find it.".
@@ -539,7 +487,7 @@ fn is_helper(body: &Value) -> bool {
 
 #[tokio::test]
 async fn on_a_server_of_one_request_at_once_the_lead_waits_for_the_whole_turn_of_its_helper() {
-    let (mut agent, bodies, root) = scripted_agent_with(
+    let (mut agent, bodies, _root) = scripted_agent_with(
         |body, _| {
             let helper = is_helper(body);
             let after_tool = body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool");
@@ -559,7 +507,6 @@ async fn on_a_server_of_one_request_at_once_the_lead_waits_for_the_whole_turn_of
     let order: Vec<bool> = bodies.lock().unwrap().iter().map(is_helper).collect();
     assert_eq!(order, [false, true, true, false], "the lead, the two steps of its helper, then the lead");
     assert!(bodies.lock().unwrap()[3].to_string().contains("FOUND-IT"), "the lead gets the report of its helper in the step that waited");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -592,7 +539,7 @@ async fn the_agents_of_each_endpoint_take_turns_among_themselves() {
         (|c| with_second(c, None, Some(1)), "in turn"),
     ];
     for (edit, helpers) in cases {
-        let (mut agent, bodies, root) = scripted_agent_with(decide, None, 10, edit).await;
+        let (mut agent, bodies, _root) = scripted_agent_with(decide, None, 10, edit).await;
         let turn = tokio::time::timeout(Duration::from_secs(60), agent.run_turn(None)).await;
         turn.expect("no agent waits for good").unwrap_or_else(|_| panic!("the turn failed"));
         let bodies = bodies.lock().unwrap();
@@ -601,8 +548,6 @@ async fn the_agents_of_each_endpoint_take_turns_among_themselves() {
         let order: String = bodies.iter().filter(|b| is_helper(b)).map(|b| if b.to_string().contains("Find it. A") { 'a' } else { 'b' }).collect();
         assert_eq!(order.len(), 4, "{order}");
         assert_eq!(order == "aabb", helpers == "in turn", "{helpers}: {order}");
-        drop(bodies);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -642,7 +587,6 @@ async fn the_answer_hooks_judge_only_the_answer_that_ends_the_turn() {
     let seen = std::fs::read_to_string(root.join("seen.jsonl")).unwrap_or_default();
     let texts: Vec<String> = seen.lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str::<Value>(l).unwrap()["text"].as_str().unwrap().to_string()).collect();
     assert_eq!(texts, ["DONE"], "the hook judged an answer while the helper still worked");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -669,19 +613,17 @@ async fn the_reasoning_of_an_answer_goes_back_with_it() {
     let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
     let again = replay.history.iter().map(|h| h.message.json()).find(|m| m["role"] == "assistant").unwrap();
     assert_eq!(again["reasoning_content"], "PLAN-1", "a continued session keeps it");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn a_command_without_a_sandbox_did_not_run() {
-    let (mut agent, _bodies, root) = scripted_agent(|_, _| (json!({"content": "done"}), "stop", 10), None, 10).await;
+    let (mut agent, _bodies, _root) = scripted_agent(|_, _| (json!({"content": "done"}), "stop", 10), None, 10).await;
     let refused = agent.run_changing(&Tool::parse("bash").unwrap(), &json!({"command": "ls"})).await;
     assert!(!refused.ran && refused.is_error && refused.text.contains("no sandbox"), "{refused:?}");
     let ran = agent.run_changing(&Tool::parse("todo_write").unwrap(), &json!({"todos": []})).await;
     assert!(ran.ran && !ran.is_error, "{ran:?}");
     let failed = agent.run_changing(&Tool::parse("edit").unwrap(), &json!({"file_path": "a.txt", "old_string": "none", "new_string": "x"})).await;
     assert!(failed.ran && failed.is_error, "a tool that ran and failed: {failed:?}");
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -753,7 +695,6 @@ async fn a_server_that_drops_the_reasoning_turns_the_session_to_not_counted_afte
     );
     let summary = agent.reasoning_replay().unwrap();
     assert_eq!((summary.verdict, summary.counted_steps, summary.not_counted_steps, summary.turns_to_not_counted), (crate::session::record::ReplayVerdict::NotCounted, 0, 6, 1));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -765,7 +706,6 @@ async fn a_server_that_counts_the_reasoning_turns_the_session_to_counted() {
     assert!(checks.iter().all(|c| c["verdict"] == "counted" && c["countedTokens"].as_i64().unwrap().abs_diff(1000) < 100), "{checks:?}");
     let summary = agent.reasoning_replay().unwrap();
     assert_eq!((summary.verdict, summary.counted_steps, summary.turns_to_not_counted), (crate::session::record::ReplayVerdict::Counted, 6, 0));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn affinity(config: &mut Config) {
@@ -779,7 +719,7 @@ fn affinity_of_the_root(config: &mut Config) {
 }
 
 /// The session ids of the lead and of its helper, and the cache keys of their requests.
-async fn session_ids_sent(edit: fn(&mut Config)) -> (String, String, Vec<(bool, Value)>, Agent, PathBuf) {
+async fn session_ids_sent(edit: fn(&mut Config)) -> (String, String, Vec<(bool, Value)>, Agent, Folder) {
     let (mut agent, bodies, root) = scripted_agent_with(|_, _| (json!({"content": "done"}), "stop", 10), None, 10, edit).await;
     agent.start_helper("start_researcher", &json!({"description": "find", "prompt": "Find it.", "name": "res-a"})).unwrap();
     tokio::time::timeout(Duration::from_secs(10), agent.notices.recv()).await.unwrap().unwrap();
@@ -792,13 +732,11 @@ async fn session_ids_sent(edit: fn(&mut Config)) -> (String, String, Vec<(bool, 
 
 #[tokio::test]
 async fn a_helper_sends_the_session_id_of_the_lead_with_the_scope_root_and_its_own_without() {
-    let (lead, helper, keys, agent, root) = session_ids_sent(affinity_of_the_root).await;
+    let (lead, helper, keys, agent, _root) = session_ids_sent(affinity_of_the_root).await;
     assert_ne!(lead, helper);
     assert_eq!(keys, [(true, json!(lead)), (false, json!(lead))], "the helper and the lead send the id of the lead");
     let endpoint = agent.with_session(&agent.shared.config.endpoint);
     assert_eq!((endpoint.headers["x-session-affinity"].as_str(), endpoint.headers["x-session-id"].as_str()), (lead.as_str(), lead.as_str()), "each header of the list");
-    std::fs::remove_dir_all(root).unwrap();
-    let (lead, helper, keys, _, root) = session_ids_sent(affinity).await;
+    let (lead, helper, keys, _, _root) = session_ids_sent(affinity).await;
     assert_eq!(keys, [(true, json!(helper)), (false, json!(lead))], "own: each agent sends its own id");
-    std::fs::remove_dir_all(root).unwrap();
 }

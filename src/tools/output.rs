@@ -229,10 +229,8 @@ mod tests {
         Store::new(&settings, &TmpView { own, ..TmpView::default() }, Prompts::default())
     }
 
-    fn folder() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("crewhand-output-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn folder() -> crate::testing::Folder {
+        crate::testing::Folder::new()
     }
 
     #[test]
@@ -268,7 +266,6 @@ mod tests {
         again.keep(text.replace("fine", "again"));
         assert!(std::fs::read_to_string(own.join("crewhand-out/out-0001.txt")).unwrap().contains("line 1 fine"), "an old file stays");
         assert!(std::fs::read_to_string(own.join("crewhand-out/out-0003.txt")).unwrap().contains("line 1 again"));
-        std::fs::remove_dir_all(own).unwrap();
     }
 
     #[test]
@@ -352,7 +349,6 @@ mod tests {
         std::fs::write(own.join("crewhand-out"), "").unwrap();
         let lost = Store::new(&settings, &TmpView { own: Some(own.clone()), ..TmpView::default() }, Prompts::default());
         assert_eq!(lost.keep(few.clone()), few);
-        std::fs::remove_dir_all(own).unwrap();
     }
 
     #[test]
@@ -363,6 +359,5 @@ mod tests {
         let s = store(1024, Some(own.clone()));
         let digest = s.keep("x\n".repeat(2000));
         assert!(digest.contains("is not kept") && digest.contains("=== the last 2 lines"), "{digest}");
-        std::fs::remove_dir_all(own).unwrap();
     }
 }

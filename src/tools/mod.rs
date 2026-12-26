@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn skills_come_from_their_front_matter_and_the_first_name_wins() {
-        let root = std::env::temp_dir().join(format!("crewhand-skills-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         for (folder, name, body) in [("a/planning", "planning", "first"), ("b/planning", "planning", "second"), ("b/debugging", "debugging", "x")] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
             std::fs::write(root.join(folder).join("SKILL.md"), format!("---\nname: {name}\ndescription: Does {name}.\n---\n{body}\n")).unwrap();
@@ -259,6 +259,5 @@ mod tests {
         assert!(folded.starts_with("Fetch docs first. word") && folded.ends_with("...") && folded.chars().count() == 500, "{folded}");
         assert!(load_skill(&found, "planning").unwrap().contains("first"));
         assert!(load_skill(&found, "other").is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
