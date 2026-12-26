@@ -232,7 +232,13 @@ pub(crate) async fn replace_with_summary(mut h: History<'_>, m: Model<'_>, cut: 
         None => request.to_string(),
     };
     messages.push(Message::user(request));
-    let reply = summarize(&m, &messages, &tools, h.usage).await?;
+    let reply = match summarize(&m, &messages, &tools, h.usage).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            h.session.compaction_end(&id, h.turn, true);
+            return Err(e);
+        }
+    };
     let summary = reply.text.trim().to_string();
     if summary.is_empty() || reply.cut_at_limit() {
         h.session.compaction_end(&id, h.turn, true);

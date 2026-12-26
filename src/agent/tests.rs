@@ -235,6 +235,35 @@ async fn compaction_prunes_long_results_then_summarizes() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn a_compaction_whose_summary_fails_still_has_its_end_in_the_session() {
+    fn turn(n: usize) -> (Value, &'static str, u64) {
+        if n == 0 { (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 9000) } else { (json!({"content": "done"}), "stop", 100) }
+    }
+    // The server stops the summary, sends none, or stops the second request, which follows a call of a tool.
+    let servers: [Decide; 3] = [
+        |body, n| if compact::is_summary_request(body) { (json!({"content": "SUMM"}), "content_filter", 10) } else { turn(n) },
+        |body, n| if compact::is_summary_request(body) { (json!({}), "", 10) } else { turn(n) },
+        |body, n| match (compact::is_summary_request(body), body["tool_choice"] == "none") {
+            (true, false) => (calls(&[("read", r#"{"file_path": "a.txt"}"#)]), "tool_calls", 10),
+            (true, true) => (json!({"content": "SUMM"}), "content_filter", 10),
+            (false, _) => turn(n),
+        },
+    ];
+    for (case, decide) in servers.into_iter().enumerate() {
+        let (mut agent, bodies, root) = scripted_agent_with(decide, Some(10_000), 20_000, |c| c.endpoint.retry.max = 0).await;
+        assert!(matches!(agent.run_turn(None).await, Err(Stop::Failed(_))), "case {case}: the turn fails with the summary");
+        assert_eq!(bodies.lock().unwrap().iter().filter(|b| compact::is_summary_request(b)).count(), if case == 2 { 2 } else { 1 }, "case {case}");
+        let file = root.join("sessions").join(&agent.session.id).join(crate::session::FILE);
+        let records: Vec<Value> = crate::session::read_text(&file).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let of = |kind: &str| records.iter().filter(|r| r["type"] == kind).map(|r| r["data"].clone()).collect::<Vec<_>>();
+        let (starts, ends) = (of("compaction/start"), of("compaction/end"));
+        assert_eq!((starts.len(), ends.len()), (1, 1), "case {case}");
+        assert_eq!((&ends[0]["compactionId"], &ends[0]["failed"]), (&starts[0]["compactionId"], &json!(true)), "case {case}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 fn hook(event: crate::config::HookEvent, script: &str, timeout_secs: u64) -> crate::config::HookSpec {
     crate::config::HookSpec { event, command: vec!["sh".into(), "-c".into(), script.into()], tools: vec![], timeout_secs, helpers: true }
 }
