@@ -622,12 +622,12 @@ mod tests {
     #[tokio::test]
     async fn the_wait_of_the_server_counts_and_ends_the_tries_when_it_is_too_long() {
         let ok = http("200 OK", "application/json", OK);
-        // The own delay is 10 ms. The server asks for 1 s, in seconds and in milliseconds.
-        for header in ["Retry-After: 1\r\n", "retry-after-ms: 1000\r\nRetry-After: 9\r\n"] {
+        // The own delay is 10 ms. The server asks for 200 ms, in seconds and in milliseconds.
+        for header in ["Retry-After: 0.2\r\n", "retry-after-ms: 200\r\nRetry-After: 9\r\n"] {
             let (endpoint, count) = server(vec![headed("429 Slow", "text/plain", header, "slow down"), ok.clone()]).await;
             let started = std::time::Instant::now();
             assert_eq!(ask(&endpoint).await.unwrap().text, "hi");
-            assert!(started.elapsed() >= Duration::from_millis(1000) && started.elapsed() < Duration::from_secs(5), "{header:?}: {:?}", started.elapsed());
+            assert!(started.elapsed() >= Duration::from_millis(200) && started.elapsed() < Duration::from_secs(5), "{header:?}: {:?}", started.elapsed());
             assert_eq!(requests(&count), 2);
         }
         // A refusal with a wait is a budget that frees up, so it is tried again.
