@@ -148,7 +148,8 @@ The main agent can start helpers. A helper is an agent in the same process with 
 | `max_active` | 4 | The most helpers that run at once. |
 | `control_tools` | true | The main agent also gets `wait_agent`, `list_agents` and `send_message`. |
 | `roles[].tool` | | The tool that starts this role. It must start with `start_`. |
-| `roles[].model`, `roles[].effort` | those of the main agent | The model of the helper. |
+| `roles[].model` | that of the main agent | The model of the helper. |
+| `roles[].effort` | that of the main agent, or none with a `model` | The thinking level of the helper. A role with a `model` of its own does not take the level of the main agent, because the level belongs to the model. |
 | `roles[].persona` | that of the main agent | The persona of the helper. |
 | `roles[].hide_tools` | none | Tools that the helper does not get, by the start of their names. A helper never gets the start tools. |
 | `roles[].skill_dirs` | none | The skill folders of the helper, in place of those of the main agent. |
