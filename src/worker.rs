@@ -185,24 +185,27 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
         Some(secs) => tokio::time::timeout(Duration::from_secs(secs), agent.run_turn(input)).await.ok(),
         None => Some(agent.run_turn(input).await),
     };
-    let session_id = Some(agent.session.id.clone());
-    let usage = agent.usage.clone();
-    let reasoning_replay = agent.reasoning_replay();
-    let Some(result) = result else {
-        let error = format!("the turn reached its time limit of {} s", limit.unwrap_or_default());
-        return Outcome { status: Status::TimedOut, report: String::new(), error: Some(error), session_id, usage, server: None, reasoning_replay };
+    let ended = |status, error| Outcome {
+        status,
+        report: String::new(),
+        error,
+        session_id: Some(agent.session.id.clone()),
+        usage: agent.usage.clone(),
+        server: None,
+        reasoning_replay: agent.reasoning_replay(),
     };
     match result {
-        Ok(report) => Outcome { status: Status::Completed, report, error: None, session_id, usage, server: None, reasoning_replay },
-        Err(Stop::Malformed(why)) => Outcome { status: Status::Malformed, report: String::new(), error: Some(why), session_id, usage, server: None, reasoning_replay },
-        Err(Stop::Failed(e)) => {
-            let server = e.downcast_ref::<Unserved>().cloned();
-            let status = match server.as_ref().map(|s| s.why) {
+        None => ended(Status::TimedOut, Some(format!("the turn reached its time limit of {} s", limit.unwrap_or_default()))),
+        Some(Ok(report)) => Outcome { report, ..ended(Status::Completed, None) },
+        Some(Err(Stop::Malformed(why))) => ended(Status::Malformed, Some(why)),
+        Some(Err(Stop::Failed(e))) => {
+            let unserved = e.downcast_ref::<Unserved>();
+            let status = match unserved.map(|s| s.why) {
                 Some(Why::NoService) => Status::NoService,
                 Some(Why::Refused) => Status::Refused,
                 None => Status::Failed,
             };
-            Outcome { status, report: String::new(), error: Some(format!("{e:#}")), session_id, usage, server: server.map(|unserved| unserved.server()), reasoning_replay }
+            Outcome { server: unserved.map(Unserved::server), ..ended(status, Some(format!("{e:#}"))) }
         }
     }
 }
@@ -231,7 +234,7 @@ pub fn drive(work: impl Future<Output = i32>) -> Ending {
         Ok(runtime) => runtime,
         Err(e) => {
             eprintln!("crewhand: cannot start the runtime: {e}");
-            return Ending::Done(1);
+            return Ending::Done(Exit::Failed.code());
         }
     };
     let status = runtime.block_on(async move {
@@ -239,7 +242,7 @@ pub fn drive(work: impl Future<Output = i32>) -> Ending {
             Ok(term) => term,
             Err(e) => {
                 eprintln!("crewhand: cannot handle signals: {e}");
-                return Ending::Done(1);
+                return Ending::Done(Exit::Failed.code());
             }
         };
         tokio::select! {

@@ -133,16 +133,8 @@ fn shown_lines(hits: &[usize], lines: usize, context: usize, room: usize) -> Vec
     let mut shown: Vec<(usize, bool)> = Vec::new();
     for hit in hits.iter().take(room) {
         let from = hit.saturating_sub(context).max(shown.last().map_or(0, |(last, _)| last + 1));
-        for index in from..(hit + context + 1).min(lines) {
-            // A line that was context of the match before can be a match itself.
-            match shown.iter_mut().find(|(at, _)| *at == index) {
-                Some(line) => line.1 |= index == *hit,
-                None => shown.push((index, index == *hit)),
-            }
-        }
-    }
-    for (index, hit) in &mut shown {
-        *hit |= hits.contains(index);
+        // A line around one match can be a match itself.
+        shown.extend((from..(hit + context + 1).min(lines)).map(|index| (index, hits.contains(&index))));
     }
     shown
 }
@@ -277,7 +269,7 @@ mod tests {
             run(&dir, json!({"pattern": "class|end", "path": "src/a.kt", "context": 1})),
             "2 matches:\n\na.kt\n1: class A\n2- fun one() = 1\n--\n6- val y = two()\n7: // end"
         );
-        // Without context, the result is the one of before.
+        // Without context, only the matches are shown.
         assert_eq!(run(&dir, json!({"pattern": "fun", "path": "src/a.kt"})), "2 matches:\n\na.kt\n2: fun one() = 1\n4: fun two() = 2");
         // A context past the limit is the limit, and a line that matches is marked as a match also beside another one.
         let wide = run(&dir, json!({"pattern": "one", "path": "src/a.kt", "context": 500}));

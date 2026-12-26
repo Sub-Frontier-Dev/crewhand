@@ -222,7 +222,7 @@ impl Default for Model {
 pub type ReasoningFields = OneOrMany<ReasoningForm>;
 
 /// A setting that takes one value or a list of values. It is written in the shape that it was read
-/// in, so an old config that gives one value stays as it was.
+/// in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OneOrMany<T> {
     One(T),

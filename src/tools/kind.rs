@@ -329,30 +329,31 @@ fn schema_read_image(_: &[String]) -> Value {
     )
 }
 
+fn mcp_server(names: &[String]) -> Value {
+    json!({"type": "string", "enum": names, "description": "The MCP server."})
+}
+
 fn schema_list_mcp_resources(servers: &[String]) -> Value {
-    let server = json!({"type": "string", "enum": servers, "description": "The MCP server."});
     schema(
         "list_mcp_resources",
         "List the resources of an MCP server.",
-        json!({"type": "object", "properties": {"server": server, "cursor": string("From the last answer, for the next page.")}, "required": ["server"], "additionalProperties": false}),
+        json!({"type": "object", "properties": {"server": mcp_server(servers), "cursor": string("From the last answer, for the next page.")}, "required": ["server"], "additionalProperties": false}),
     )
 }
 
 fn schema_list_mcp_resource_templates(servers: &[String]) -> Value {
-    let server = json!({"type": "string", "enum": servers, "description": "The MCP server."});
     schema(
         "list_mcp_resource_templates",
         "List the resource templates of an MCP server.",
-        json!({"type": "object", "properties": {"server": server, "cursor": string("From the last answer, for the next page.")}, "required": ["server"], "additionalProperties": false}),
+        json!({"type": "object", "properties": {"server": mcp_server(servers), "cursor": string("From the last answer, for the next page.")}, "required": ["server"], "additionalProperties": false}),
     )
 }
 
 fn schema_read_mcp_resource(servers: &[String]) -> Value {
-    let server = json!({"type": "string", "enum": servers, "description": "The MCP server."});
     schema(
         "read_mcp_resource",
         "Read one resource of an MCP server.",
-        json!({"type": "object", "properties": {"server": server, "uri": string("The resource URI.")}, "required": ["server", "uri"], "additionalProperties": false}),
+        json!({"type": "object", "properties": {"server": mcp_server(servers), "uri": string("The resource URI.")}, "required": ["server", "uri"], "additionalProperties": false}),
     )
 }
 
