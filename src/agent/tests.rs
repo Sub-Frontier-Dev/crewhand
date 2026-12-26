@@ -47,7 +47,7 @@ async fn scripted_agent_with(decide: Decide, window: Option<u64>, big: usize, ed
     config.endpoint.base_url = format!("{url}/v1");
     config.endpoint.idle_timeout_ms = 10_000;
     if let Some(window) = window {
-        let compaction = Some(crate::config::Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: None });
+        let compaction = Some(crate::config::Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: None, start_above_tokens: None });
         config.models = vec![crate::config::Model { id: "m".into(), context_window: window, max_tokens: Some(1000), compaction, ..Default::default() }];
     }
     config.helpers.roles = vec![crate::config::Role { tool: "start_researcher".into(), model: Some("m".into()), ..Default::default() }];
@@ -333,7 +333,7 @@ async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
         )
         .await;
         let entry = &mut Arc::get_mut(&mut agent.shared).unwrap().config.models[0];
-        entry.compaction = Some(crate::config::Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: Some(end_above) });
+        entry.compaction = Some(crate::config::Compaction { headroom_tokens: 1250, summary_max_tokens: 500, end_above_tokens: Some(end_above), start_above_tokens: None });
         assert_eq!(agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed")), "done", "the report stays the answer");
         let bodies = bodies.lock().unwrap();
         let summary = bodies.iter().position(compact::is_summary_request);
@@ -342,6 +342,42 @@ async fn a_long_history_is_compacted_at_the_end_of_a_turn_for_the_next_one() {
             assert_eq!(summary, Some(bodies.len() - 1), "the summary comes after the answer, while the cache is warm");
             let (_, replay) = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
             assert!(replay.history[0].message.json()["content"].as_str().unwrap().contains("SUMMARY-END"), "the next turn starts from the summary");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_long_history_is_compacted_at_the_start_of_the_next_turn_before_its_message() {
+    for (start_above, summarized) in [(Some(5_000), true), (Some(50_000), false), (None, false)] {
+        let (mut agent, bodies, _root) = scripted_agent(
+            |body, n| {
+                if compact::is_summary_request(body) {
+                    return (json!({"content": "SUMMARY-START"}), "stop", 10);
+                }
+                match n {
+                    0..=2 => (calls(&[("read", r#"{"file_path": "big.txt"}"#)]), "tool_calls", 6000),
+                    _ => (json!({"content": "done"}), "stop", 7000),
+                }
+            },
+            Some(200_000),
+            6000,
+        )
+        .await;
+        let entry = &mut Arc::get_mut(&mut agent.shared).unwrap().config.models[0];
+        entry.compaction.as_mut().unwrap().start_above_tokens = start_above;
+        agent.run_turn(None).await.unwrap_or_else(|_| panic!("the first turn failed"));
+        let first_turn = bodies.lock().unwrap().len();
+        assert!(!bodies.lock().unwrap().iter().any(compact::is_summary_request), "{start_above:?}: the first turn has no history to compact at its start");
+        agent.run_turn(Some("the next job".into())).await.unwrap_or_else(|_| panic!("the second turn failed"));
+        let bodies = bodies.lock().unwrap();
+        let summary = bodies.iter().position(compact::is_summary_request);
+        assert_eq!(summary, summarized.then_some(first_turn), "{start_above:?}: the summary is the first request of the second turn");
+        let last = bodies.last().unwrap()["messages"].to_string();
+        assert!(last.contains("the next job"), "{start_above:?}: the new message reaches the model");
+        if summarized {
+            assert!(!bodies[first_turn]["messages"].to_string().contains("the next job"), "the summary is made before the new message");
+            let (at, job) = (last.find("SUMMARY-START").expect("the turn starts from the summary"), last.find("the next job").unwrap());
+            assert!(at < job, "the new message follows the summary");
         }
     }
 }
