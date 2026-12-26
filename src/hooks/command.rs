@@ -259,8 +259,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_policy_hook_allows_denies_and_fails_closed() {
-        let dir = std::env::temp_dir().join(format!("crewhand-hook-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         let args = json!({"file_path": "/x"});
         let call = |name| Call { name, tool: None, args: &args, cwd: &dir, session_id: "s-1" };
         let check = |command: Vec<String>, tools: &[&str]| CommandHook::new(&spec(HookEvent::BeforeTool, command, tools), &dir, 1 << 20);
@@ -279,7 +278,7 @@ mod tests {
         assert_eq!(deny.before_tool(&call("mcp__web__fetch")).await, ToolVerdict::Deny("not /x".into()));
         assert_eq!(deny.before_tool(&call("read")).await, ToolVerdict::Allow, "a tool that the hook does not see");
         let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("deny.in")).unwrap()).unwrap();
-        assert_eq!(seen, json!({"event": "before_tool", "session_id": "s-1", "cwd": dir, "tool": "mcp__web__fetch", "arguments": {"file_path": "/x"}}));
+        assert_eq!(seen, json!({"event": "before_tool", "session_id": "s-1", "cwd": *dir, "tool": "mcp__web__fetch", "arguments": {"file_path": "/x"}}));
         for (name, command) in [
             ("status", program(&dir, "status", "", 3)),
             ("garbage", program(&dir, "garbage", "yes", 0)),
@@ -298,13 +297,11 @@ mod tests {
         assert_eq!(fix.before_tool(&call("write")).await, ToolVerdict::Change(json!({"file_path": "/y"})));
         let both = check(program(&dir, "both", r#"{"decision": "deny", "reason": "no", "arguments": {"file_path": "/y"}}"#, 0), &[]);
         assert_eq!(both.before_tool(&call("write")).await, ToolVerdict::Deny("no".into()), "a denial with arguments stays a denial");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn note_and_answer_hooks_add_text_and_fail_open() {
-        let dir = std::env::temp_dir().join(format!("crewhand-hook-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         let args = json!({});
         let call = Call { name: "bash", tool: None, args: &args, cwd: &dir, session_id: "s" };
         let facts = Facts { last_prompt: 0, window: 1, elapsed: Duration::ZERO };
@@ -320,27 +317,23 @@ mod tests {
         let answer = |has_calls| Answer { text: "done", cut_at_limit: false, has_calls, cwd: &dir, session_id: "s" };
         assert_eq!(next.after_answer(&answer(false)).await.as_deref(), Some("Check the tests."));
         assert_eq!(next.after_answer(&answer(true)).await, None, "an answer with calls goes on anyway");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn the_hook_of_the_end_gets_the_status_and_the_error_of_a_failed_turn() {
-        let dir = std::env::temp_dir().join(format!("crewhand-hook-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         let mut end = CommandHook::new(&spec(HookEvent::RunEnd, program(&dir, "end", "{}", 0), &[]), &dir, 1 << 20);
         let run = Run { cwd: &dir, session_id: "s-9" };
         end.run_start(&run).await;
         assert!(!dir.join("end.in").exists() || std::fs::read_to_string(dir.join("end.in")).unwrap().is_empty(), "a hook of another event does not run");
         end.run_end(&run, &Ended { status: crate::worker::Status::TimedOut, text: "", error: Some("the turn reached its time limit of 9 s") }).await;
         let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("end.in")).unwrap()).unwrap();
-        assert_eq!(seen, json!({"event": "run_end", "session_id": "s-9", "cwd": dir, "status": "timed_out", "text": "", "error": "the turn reached its time limit of 9 s"}));
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(seen, json!({"event": "run_end", "session_id": "s-9", "cwd": *dir, "status": "timed_out", "text": "", "error": "the turn reached its time limit of 9 s"}));
     }
 
     #[tokio::test]
     async fn a_command_tool_gives_its_output_or_an_error() {
-        let dir = std::env::temp_dir().join(format!("crewhand-tool-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         let spec = |command| ToolSpec { name: "ask_lead".into(), description: "Ask.".into(), parameters: json!({"type": "object"}), command, timeout_secs: 5, helpers: true };
         let args = json!({"question": "why?"});
         let call = Call { name: "ask_lead", tool: None, args: &args, cwd: &dir, session_id: "s" };
@@ -348,7 +341,7 @@ mod tests {
         assert_eq!(ok.schema()["name"], "ask_lead");
         assert_eq!(ok.call(&call).await.unwrap(), "Because.");
         let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ok.in")).unwrap()).unwrap();
-        assert_eq!(seen, json!({"tool": "ask_lead", "arguments": {"question": "why?"}, "cwd": dir, "session_id": "s"}));
+        assert_eq!(seen, json!({"tool": "ask_lead", "arguments": {"question": "why?"}, "cwd": *dir, "session_id": "s"}));
         let mut failing = CommandTool::new(&spec(program(&dir, "fails", "", 2)), &dir, 1 << 20);
         // A relative program path starts in the work folder, also when the agent is elsewhere.
         program(&dir, "rel", "relative ok", 0);
@@ -358,6 +351,5 @@ mod tests {
         let elsewhere = Call { name: "ask_lead", tool: None, args: &args, cwd: &sub, session_id: "s" };
         assert_eq!(relative.call(&elsewhere).await.unwrap(), "relative ok");
         assert!(failing.call(&call).await.unwrap_err().to_string().contains("status 2"));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

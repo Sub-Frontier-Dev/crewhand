@@ -532,7 +532,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_with_a_workdir_that_is_no_folder_names_the_folder_and_runs_nothing() {
-        let root = std::env::temp_dir().join(format!("crewhand-workdir-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         std::fs::create_dir_all(root.join("there")).unwrap();
         std::fs::write(root.join("file"), "").unwrap();
         let sb = Sandbox { runner: vec![], failures: vec![], writable: true, cwd: root.clone(), start: root.clone(), kept: None, own: vec![] };
@@ -547,7 +547,6 @@ mod tests {
         }
         assert!(!root.join("made").exists() && jobs.all().is_empty());
         assert_eq!(bash(&jobs, &sb, &json!({"command": "pwd", "workdir": "there"}), 5000).await.unwrap(), root.join("there").canonicalize().unwrap().display().to_string());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]
@@ -700,7 +699,7 @@ mod tests {
             return;
         }
         // A work folder under /tmp, which the private /tmp of a command would cover.
-        let root = std::env::temp_dir().join(format!("crewhand-reads-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let (work, kept, task) = (root.join("work"), root.join("crewhand-out"), root.join("task.md"));
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(&kept).unwrap();
@@ -728,7 +727,6 @@ mod tests {
         for seen in ["work-file", "kept-output", "own-place", "scratch", "work-read-only"] {
             assert!(out.contains(seen), "{seen} is missing: {out}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The terminal of the caller and the keys of the worker stay out of reach of a command.

@@ -236,22 +236,19 @@ mod tests {
 
     #[test]
     fn the_config_names_the_folders_that_exist() {
-        let root = std::env::temp_dir().join(format!("crewhand-tmp-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         std::fs::create_dir_all(root.join("own")).unwrap();
-        let root = root.canonicalize().unwrap();
         let sandbox =
             Sandbox { tmp_dir: Some(root.join("own")), var_tmp_dir: Some(root.join("missing")), own_places: vec!["/tmp/task.md".into(), "rel".into()], ..Sandbox::default() };
         let v = TmpView::from_config(&sandbox, true, Path::new("/w"));
         assert_eq!((v.own, v.var_tmp, v.real), (Some(root.join("own")), None, vec![PathBuf::from("/w"), PathBuf::from("/tmp/task.md")]));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_folders_of_the_sandbox_view_stay_at_their_own_place() {
-        let root = std::env::temp_dir().join(format!("crewhand-tmp-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         std::fs::create_dir_all(root.join("own")).unwrap();
         std::fs::create_dir_all(root.join("vt")).unwrap();
-        let root = root.canonicalize().unwrap();
         // A home folder under /var/tmp, as in a test setup: the sandbox hides it and shows a toolchain in it.
         let sandbox = Sandbox {
             tmp_dir: Some(root.join("own")),
@@ -265,7 +262,6 @@ mod tests {
             assert_eq!(v.map(path, writes).unwrap(), path, "the commands see {path} at its own place");
         }
         assert_eq!(v.map("/var/tmp/other", false).unwrap(), root.join("vt/other").display().to_string());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

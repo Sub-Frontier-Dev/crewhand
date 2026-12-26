@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_replay_reads_back_the_answer_that_the_record_holds() {
-        let root = std::env::temp_dir().join(format!("crewhand-answers-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let call = |id: &str| Call { id: id.into(), name: "read".into(), arguments: "{\"file_path\": \"a\"}".into() };
         let reasoning = |text: &str, form| Some(Reasoning { text: text.into(), form: Some(form) });
@@ -482,12 +482,11 @@ mod tests {
         let read: Vec<Message> = replay.history.into_iter().map(|h| h.message).filter(|m| matches!(m, Message::Assistant(_))).collect();
         let written: Vec<Message> = answers.into_iter().map(Message::Assistant).collect();
         assert_eq!(read, written);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_usage_of_a_record_holds_the_reasoning_tokens_only_when_the_server_reported_them() {
-        let root = std::env::temp_dir().join(format!("crewhand-usage-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let answer = Answer { text: "ok".into(), ..Answer::default() };
         for reasoning in [Some(30), Some(0), None] {
@@ -500,12 +499,11 @@ mod tests {
         assert_eq!(usages[0], json!({"inputTokens": 5, "outputTokens": 40, "cacheReadTokens": 2, "reasoningTokens": 30}));
         assert_eq!(usages[1]["reasoningTokens"], 0);
         assert_eq!(usages[2], json!({"inputTokens": 5, "outputTokens": 40, "cacheReadTokens": 2}), "no count, no field");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_record_of_an_answer_holds_the_model_and_the_provider_that_the_server_named() {
-        let root = std::env::temp_dir().join(format!("crewhand-served-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let answer = Answer { text: "ok".into(), ..Answer::default() };
         let served = |model: Option<&str>, provider: Option<&str>, headers: &[(&str, &str)]| Served {
@@ -523,13 +521,12 @@ mod tests {
         assert_eq!(names(&records[0]), (Some(json!("deepseek/deepseek-chat")), Some(json!("DeepInfra")), Some(json!({"X-Request-Id": "req-7", "x-upstream": "b2"}))));
         assert_eq!(names(&records[1]), (Some(json!("gpt-4o-mini-2024-07-18")), None, None), "a server that names no provider");
         assert_eq!(names(&records[2]), (None, None, None), "no name, no field");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_verdict_on_the_replay_of_reasoning_is_in_the_record_of_the_answer_and_a_continued_session_reads_the_last() {
         use record::{ReplayCheck, ReplayVerdict};
-        let root = std::env::temp_dir().join(format!("crewhand-replay-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let answer = Answer { text: "ok".into(), ..Answer::default() };
         let check = |step, session, turned| ReplayCheck {
@@ -558,19 +555,17 @@ mod tests {
         assert_eq!(records[3]["reasoningReplay"].get("turned"), None, "a check that turns nothing leaves the field out");
         let (_, replay) = Session::open(&root, &s.id).unwrap();
         assert_eq!((replay.reasoning_replay, replay.turns_to_not_counted), (Some(check(4, ReplayVerdict::NotCounted, false)), 1));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn records_are_zstd_frames_that_zstd_reads_as_one_text() {
-        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         s.user_message("<!-- mark -->", Source::User);
         let path = root.join(&s.id).join(FILE);
         let text = read_text(&path).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("<!-- mark -->"));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The texts of the user in a session.
@@ -580,7 +575,7 @@ mod tests {
 
     #[test]
     fn a_session_goes_on_behind_a_record_that_was_cut_off_and_loses_none_after_it() {
-        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let long = format!("{{\"type\":\"user/message\",\"text\":\"{}\"}}\n", (0..400).map(|n| n.to_string()).collect::<String>());
         let frame = zstd::bulk::compress(long.as_bytes(), 1).unwrap();
         // Cut inside the magic number, the head of the frame, its content, and one byte before its end.
@@ -601,12 +596,11 @@ mod tests {
             assert_eq!(String::from_utf8(stream).unwrap().lines().count(), 4, "cut at {cut}");
             assert_eq!(said(&Session::open(&root, &s.id).unwrap().1), ["before", "after", "last"], "cut at {cut}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_broken_record_in_the_middle_of_a_file_hides_none_behind_it() {
-        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let path = root.join(&s.id).join(FILE);
         let mut frame = |write: &dyn Fn(&mut Session)| {
@@ -645,7 +639,6 @@ mod tests {
             assert_eq!(said(&replay), ["before", "after", "last"], "cut at {cut} of {}", record.len());
             assert_eq!(std::fs::read(&path).unwrap(), bytes, "a file that ends with a whole record stays as it is");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -687,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_session_knows_the_size_of_its_file() {
-        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         let size = |s: &Session| std::fs::metadata(root.join(&s.id).join(FILE)).unwrap().len();
         assert_eq!(s.len, size(&s));
@@ -696,12 +689,11 @@ mod tests {
         let (mut again, _) = Session::open(&root, &s.id).unwrap();
         again.user_message("b", Source::User);
         assert_eq!(again.len, size(&again));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn a_file_without_one_whole_record_is_no_session_and_stays() {
-        let root = std::env::temp_dir().join(format!("crewhand-session-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         std::fs::create_dir_all(root.join("s")).unwrap();
         let path = root.join("s").join(FILE);
         for bytes in [b"".as_slice(), b"no session at all", &FRAME_START] {
@@ -710,12 +702,11 @@ mod tests {
             assert!(format!("{error:#}").contains("holds no whole record"), "{error:#}");
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn each_record_that_a_continued_session_needs_comes_back() {
-        let root = std::env::temp_dir().join(format!("crewhand-records-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), false).unwrap();
         s.system_message("system");
         s.turn_start(1);
@@ -749,12 +740,11 @@ mod tests {
         for kind in ["system/message", "request/header", "request/context", "assistant/message", "tool/call", "todo/write", "compaction/prune", "turn/end"] {
             assert!(text.contains(&format!("\"type\":\"{kind}\"")), "{kind}");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn each_line_that_the_writer_makes_is_a_record_of_the_format() {
-        let root = std::env::temp_dir().join(format!("crewhand-format-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let mut s = Session::create(&root, Path::new("/w"), true).unwrap();
         s.system_message("system");
         s.turn_start(1);
@@ -795,12 +785,11 @@ mod tests {
                         step/end todo/write agent/cwd subagent/catalog compaction/start compaction/summary compaction/end turn/end";
         assert_eq!(kinds, expected.split_whitespace().collect::<Vec<_>>());
         assert!(text.contains(r#""error":{"code":"NO_SERVICE","message":"no"}"#), "{text}");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_head_of_the_session_of_a_worker_holds_the_labels_of_the_config() {
-        let root = std::env::temp_dir().join(format!("crewhand-labels-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testing::Folder::new();
         let labels: BTreeMap<String, String> = [("role", "reviewer"), ("run", "r 7")].map(|(name, text)| (name.to_string(), text.to_string())).into();
         let head = |session: &Session| serde_json::from_str::<Value>(read_text(&root.join(&session.id).join(FILE)).unwrap().lines().next().unwrap()).unwrap();
         let worker = Session::create_labeled(&root, Path::new("/w"), &labels).unwrap();
@@ -811,7 +800,6 @@ mod tests {
         // A session with labels is read like any other.
         let (again, replay) = Session::open(&root, &worker.id).unwrap();
         assert_eq!((again.id.as_str(), replay.next_seq), (worker.id.as_str(), 0));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

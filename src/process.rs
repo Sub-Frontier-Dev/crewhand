@@ -264,8 +264,7 @@ mod tests {
         assert_eq!(blocking("printf 'a\\0b'; exit 3", long, 100), Blocking::Ended { code: Some(3), stdout: b"a\0b".to_vec() });
         assert_eq!(blocking("head -c 1048576 /dev/zero | tr '\\0' x", long, 10), Blocking::Ended { code: Some(0), stdout: b"xxxxxxxxxx".to_vec() }, "more than a pipe holds");
         let started = std::time::Instant::now();
-        let dir = std::env::temp_dir().join(format!("crewhand-blocking-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         let pids = dir.join("pids");
         // Each script names its processes in the file, also the one that it starts beside itself.
         for hangs in ["sleep 30", "echo early; sleep 30", "exec >&-; sleep 30", "sleep 30 & echo $! >> \"$0\"; sleep 30"] {
@@ -284,19 +283,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!pids.iter().any(alive), "each process of a run that timed out is gone");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn git_answers_in_a_repository_and_gives_none_elsewhere() {
-        let dir = std::env::temp_dir().join(format!("crewhand-git-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         assert_eq!(git(&dir, &["rev-parse", "--show-toplevel"]), None, "no repository");
         assert_eq!(git(&dir.join("missing"), &["rev-parse", "--show-toplevel"]), None, "no folder");
         assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
         let root = git(&dir, &["rev-parse", "--show-toplevel"]).unwrap();
-        assert_eq!(std::path::Path::new(String::from_utf8(root).unwrap().trim()), dir.canonicalize().unwrap());
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::path::Path::new(String::from_utf8(root).unwrap().trim()), *dir);
     }
 
     #[tokio::test]
@@ -312,7 +308,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_limit_stops_the_whole_group() {
-        let marker = std::env::temp_dir().join(format!("crewhand-group-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testing::Folder::new();
+        let marker = dir.join("pid");
         // The grandchild writes its pid, then would run on after its parent is stopped.
         let script = format!("bash -c 'echo $$ > {}; sleep 30' & wait", marker.display());
         let out = run(shell(&script), None, Duration::from_millis(800), 1 << 20).await.unwrap();
@@ -322,6 +319,5 @@ mod tests {
         // SAFETY: signal 0 only checks that the process exists. It sends nothing.
         let alive = unsafe { libc::kill(pid, 0) } == 0;
         assert!(!alive, "the grandchild {pid} still runs");
-        std::fs::remove_file(marker).unwrap();
     }
 }

@@ -323,6 +323,7 @@ pub async fn connect_all(servers: &[McpServer]) -> Vec<Arc<Client>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{Reply, Request, http, serve};
 
     /// An MCP server over stdio: a script that answers by the method of each line. Its tools come
     /// in two pages, `fails` gives an error result, and `slow` never answers.
@@ -381,8 +382,7 @@ done
 
     #[tokio::test]
     async fn a_stdio_server_gives_its_tools_page_by_page_and_its_results() {
-        let dir = std::env::temp_dir().join(format!("crewhand-mcp-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         let script = dir.join("server");
         crate::testing::script(&script, SERVER);
         let server = McpServer { name: "docs".into(), command: vec![script.display().to_string()], timeout_ms: 1000, ..McpServer::default() };
@@ -397,7 +397,6 @@ done
         let (text, is_error) = client.call("slow", json!({})).await;
         assert!(is_error && text.contains("no answer in 1 s"), "{text}");
         drop(client);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An MCP server over HTTP with sessions, as the spec has them: `initialize` gives a new session
@@ -410,39 +409,15 @@ done
 
     impl HttpServer {
         async fn start() -> HttpServer {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
             let (sessions, starts) = (Arc::new(std::sync::Mutex::new(Vec::new())), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
             let (known, count) = (sessions.clone(), starts.clone());
-            tokio::spawn(async move {
-                while let Ok((socket, _)) = listener.accept().await {
-                    let (known, count) = (known.clone(), count.clone());
-                    tokio::spawn(async move { Self::answer(socket, &known, &count).await });
-                }
-            });
-            HttpServer { url, sessions, starts }
+            let url = serve(move |request| Self::answer(&request, &known, &count)).await;
+            HttpServer { url: format!("{url}/mcp"), sessions, starts }
         }
 
-        async fn answer(mut socket: tokio::net::TcpStream, known: &std::sync::Mutex<Vec<String>>, starts: &std::sync::atomic::AtomicUsize) {
-            use tokio::io::AsyncReadExt;
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            let (head, body) = loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw).to_string();
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
-                    if body.len() >= length || n == 0 {
-                        break (head.to_lowercase(), body.to_string());
-                    }
-                }
-                if n == 0 {
-                    return;
-                }
-            };
-            let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            let sent = head.lines().find_map(|l| l.strip_prefix("mcp-session-id:").map(|v| v.trim().to_string()));
+        fn answer(request: &Request, known: &std::sync::Mutex<Vec<String>>, starts: &std::sync::atomic::AtomicUsize) -> Reply {
+            let message = &request.body;
+            let sent = request.head.lines().find_map(|l| l.strip_prefix("mcp-session-id:").map(|v| v.trim().to_string()));
             let (status, extra, result) = match message["method"].as_str().unwrap_or("") {
                 "initialize" => {
                     let id = format!("s{}", starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
@@ -454,9 +429,7 @@ done
                 _ => ("200 OK", String::new(), json!({"content": [{"type": "text", "text": "found it"}]})),
             };
             let text = if message["id"].is_null() || status != "200 OK" { String::new() } else { json!({"jsonrpc": "2.0", "id": message["id"], "result": result}).to_string() };
-            let reply = format!("HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
-            #[expect(clippy::let_underscore_must_use, reason = "a client that closed the connection first is no error")]
-            let _ = socket.write_all(reply.as_bytes()).await;
+            Reply::Send(http(status, "application/json", &extra, &text))
         }
     }
 

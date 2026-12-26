@@ -247,21 +247,17 @@ pub fn grep(cwd: &Path, view: &View, args: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use serde_json::json;
 
-    fn folder() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("crewhand-grep-{}-{:x}", std::process::id(), rand_suffix()));
+    fn folder() -> Folder {
+        let dir = Folder::new();
         std::fs::create_dir_all(dir.join("src/deep")).unwrap();
         std::fs::create_dir_all(dir.join("docs")).unwrap();
         std::fs::write(dir.join("src/a.kt"), "class A\nfun one() = 1\n\nfun two() = 2\nval x = one()\nval y = two()\n// end\n").unwrap();
         std::fs::write(dir.join("src/deep/b.kt"), "class B\nfun one() = 11\n").unwrap();
         std::fs::write(dir.join("docs/notes.md"), "one\ntwo\nthree\n").unwrap();
         dir
-    }
-
-    fn rand_suffix() -> u64 {
-        use std::hash::{BuildHasher, Hasher};
-        std::collections::hash_map::RandomState::new().build_hasher().finish()
     }
 
     fn run(dir: &Path, args: Value) -> String {
@@ -286,7 +282,6 @@ mod tests {
         // A context past the limit is the limit, and a line that matches is marked as a match also beside another one.
         let wide = run(&dir, json!({"pattern": "one", "path": "src/a.kt", "context": 500}));
         assert!(wide.contains("\n1- class A\n2: fun one() = 1\n") && wide.contains("\n5: val x = one()\n") && wide.ends_with("7- // end"), "{wide}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -307,7 +302,6 @@ mod tests {
         // A wrong form is refused with its name.
         let error = format!("{:#}", grep(&dir, &View::default(), &json!({"pattern": "one", "output": "table"})).unwrap_err());
         assert!(error.contains("the arguments of grep") && error.contains("table"), "{error}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -342,7 +336,6 @@ mod tests {
         std::fs::create_dir(dir.join("empty")).unwrap();
         assert_eq!(run(&dir, json!({"pattern": "one", "path": "docs", "output": "count"})), "1 match in 1 file");
         assert_eq!(run(&dir, json!({"pattern": "one", "path": "empty"})), "No matches found");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -357,7 +350,6 @@ mod tests {
         }
         assert_eq!(run(&dir, json!({"pattern": "one", "paths": ["src", "src/deep"], "output": "count"})), "3 matches in 2 files");
         assert_eq!(run(&dir, json!({"pattern": "one", "path": "", "output": "count"})), "4 matches in 3 files");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -374,6 +366,5 @@ mod tests {
         let around = |context: Value| run(&dir, json!({"pattern": "end", "path": "src/a.kt", "context": context}));
         assert_eq!(around(json!(1.0)), "1 match:\n\na.kt\n6- val y = two()\n7: // end");
         assert_eq!(around(json!(-3)), "1 match:\n\na.kt\n7: // end");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

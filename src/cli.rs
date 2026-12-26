@@ -264,8 +264,7 @@ mod tests {
 
     #[test]
     fn options_change_the_config_before_the_check() {
-        let dir = std::env::temp_dir().join(format!("crewhand-cli-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::Folder::new();
         std::fs::write(dir.join("c.yml"), "endpoint: {base_url: 'http://x/v1'}\n").unwrap();
         let mut args = parse_run(&line(&format!("-c {}", dir.join("c.yml").display()))).unwrap();
         assert!(config(&args).unwrap_err().to_string().contains("agent.model"));
@@ -273,6 +272,5 @@ mod tests {
         args.read_only = true;
         let c = config(&args).unwrap();
         assert_eq!((c.agent.model.as_str(), c.permission), ("m", Permission::ReadOnly));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

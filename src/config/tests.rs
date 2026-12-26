@@ -178,8 +178,7 @@ fn wrong_configs_are_refused_with_the_field() {
 
 #[test]
 fn files_merge_in_their_order() {
-    let dir = std::env::temp_dir().join(format!("crewhand-config-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::Folder::new();
     std::fs::write(dir.join("a.yml"), "endpoint: {base_url: 'http://a/v1', headers: {A: '1'}}\nagent: {model: coder, persona: First.}\nmcp: [{name: a, url: 'http://a'}]\n")
         .unwrap();
     std::fs::write(dir.join("b.json"), r#"{"endpoint": {"headers": {"B": "2"}}, "agent": {"persona": "Second."}, "mcp": []}"#).unwrap();
@@ -189,7 +188,6 @@ fn files_merge_in_their_order() {
     assert_eq!(c.agent.persona, "Second.");
     assert!(c.mcp.is_empty(), "lists replace");
     assert!(load(&[dir.join("missing.yml")]).is_err());
-    std::fs::remove_dir_all(dir).unwrap();
     let mut a = json!({"x": [1], "y": {"z": 1}});
     merge(&mut a, json!({"x": [2], "y": {"w": 2}}));
     assert_eq!(a, json!({"x": [2], "y": {"z": 1, "w": 2}}));
