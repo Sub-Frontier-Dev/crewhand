@@ -301,6 +301,9 @@ pub(crate) struct Replay {
     pub history: Vec<Held>,
     pub next_seq: u64,
     pub last_prompt: u64,
+    /// How many messages of the history the request of `last_prompt` held. The messages after
+    /// them, such as the last answer, count on top of it.
+    pub sent_len: usize,
     pub helpers: Vec<Helper>,
     pub cwd: Option<String>,
     /// The last verdict on the replay of reasoning, and how often the session turned to `not-counted`.
@@ -357,6 +360,7 @@ impl Replay {
             Record::UserMessage(user) => self.history.push(held(Message::user(user.content.text()))),
             Record::AssistantMessage(assistant) => {
                 self.last_prompt = assistant.usage.input_tokens + assistant.usage.cache_read_tokens;
+                self.sent_len = self.history.len();
                 if let Some(check) = assistant.reasoning_replay {
                     self.turns_to_not_counted += u64::from(check.turned && check.session == record::ReplayVerdict::NotCounted);
                     self.reasoning_replay = Some(check);
@@ -381,6 +385,7 @@ impl Replay {
                 let at = self.history.iter().position(|h| Some(h.seq) == summary.insert_after).map_or(0, |i| i + 1);
                 self.history.insert(at, held(Message::user(summary.checkpoint)));
                 self.last_prompt = 0;
+                self.sent_len = self.history.len();
             }
             Record::SystemMessage(_)
             | Record::TurnStart { .. }
@@ -835,6 +840,7 @@ mod tests {
         assert_eq!(messages[3]["tool_call_id"], "c1");
         assert_eq!(messages[3]["content"], "short", "the pruned result");
         assert_eq!(replay.helpers[0].name, "res-a");
+        assert_eq!(replay.sent_len, 2, "the last request held the two messages before its answer");
         assert_eq!(replay.next_seq, 10);
         assert_eq!(replay.last_prompt, 10);
     }
