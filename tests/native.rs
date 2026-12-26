@@ -233,6 +233,18 @@ async fn a_refusal_for_reasons_of_the_account_ends_the_turn_with_5_and_names_wha
 }
 
 #[tokio::test]
+async fn a_model_whose_calls_stay_malformed_ends_the_turn_with_3() {
+    let root = run_folder();
+    let calls = json!({"tool_calls": tool_calls("c", [("bash".to_string(), "{\"command\": \"ls".to_string())])});
+    let broken = stream(&[json!({"choices": [{"index": 0, "delta": calls}]}), json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})]);
+    let url = serve(move |_| Response::Send(broken.clone())).await;
+    let config = format!("endpoint: {{base_url: '{url}/v1'}}\nagent: {{model: m}}\nsessions: {{dir: '{}/sessions'}}\n", root.display());
+    let (outcome, _) = outcome(worker(&root, &config, "Work.\n"), 3).await;
+    assert_eq!((&outcome["status"], &outcome["report"], &outcome["server"]), (&json!("malformed"), &json!(""), &Value::Null));
+    assert!(outcome["error"].as_str().unwrap().contains("bash") && outcome["session_id"].is_string(), "{outcome}");
+}
+
+#[tokio::test]
 async fn a_turn_past_its_time_limit_stops_with_124_and_keeps_its_session() {
     let root = run_folder();
     // A model server that takes the request and never answers.
