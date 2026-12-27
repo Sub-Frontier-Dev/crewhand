@@ -82,6 +82,14 @@ enum HelperWait {
     TimedOut,
 }
 
+/// What follows an answer without calls.
+enum Next {
+    Done(Report),
+    Step,
+    /// A step that does not wait for the turn of the agent at its endpoint.
+    StepAtOnce,
+}
+
 type Parsed = Vec<Result<Value, serde_json::Error>>;
 
 pub(crate) enum Stop {
@@ -528,46 +536,59 @@ impl Agent {
             self.cut.count(reply.cut_at_limit());
             if reply.calls.is_empty() {
                 self.session.step_end(self.turn, self.step);
-                let report = self.cut.report(&reply.text, reply.cut_at_limit());
-                // The request for the rest comes first: after another message, the model would not go on.
-                if reply.cut_at_limit()
-                    && let Some(text) = self.cut.go_on(&report, &self.shared.prompts)
-                {
-                    self.push_user(text, Source::User);
-                    continue;
+                match self.after_report(&reply).await {
+                    Next::Done(report) => return Ok(report),
+                    Next::Step => {}
+                    Next::StepAtOnce => skip_gate = true,
                 }
-                match self.wait_for_helpers().await {
-                    HelperWait::None if self.pending.is_empty() => {}
-                    HelperWait::None | HelperWait::Heard => {
-                        self.cut.keep(report);
-                        continue;
-                    }
-                    HelperWait::TimedOut => {
-                        self.cut.keep(report);
-                        skip_gate = true;
-                        continue;
-                    }
-                }
-                // Only now is the answer the end of the turn, so only now do the hooks judge it.
-                if let Some(text) = self.after_answer(&reply, &report.text, report.cut).await {
-                    self.cut.start_anew();
-                    self.push_user(text, Source::User);
-                    continue;
-                }
-                return Ok(self.finished(report));
+            } else {
+                self.after_calls(&reply, parsed).await;
+                self.session.step_end(self.turn, self.step);
             }
+        }
+    }
+
+    /// An answer without calls ends the turn, unless a message for the model follows it.
+    async fn after_report(&mut self, reply: &Reply) -> Next {
+        let report = self.cut.report(&reply.text, reply.cut_at_limit());
+        // The request for the rest comes first: after another message, the model would not go on.
+        if reply.cut_at_limit()
+            && let Some(text) = self.cut.go_on(&report, &self.shared.prompts)
+        {
+            self.push_user(text, Source::User);
+            return Next::Step;
+        }
+        match self.wait_for_helpers().await {
+            HelperWait::None if self.pending.is_empty() => {}
+            HelperWait::None | HelperWait::Heard => {
+                self.cut.keep(report);
+                return Next::Step;
+            }
+            HelperWait::TimedOut => {
+                self.cut.keep(report);
+                return Next::StepAtOnce;
+            }
+        }
+        // Only now is the answer the end of the turn, so only now do the hooks judge it.
+        if let Some(text) = self.after_answer(reply, &report.text, report.cut).await {
             self.cut.start_anew();
-            // The hooks see an answer with calls too. None of them sends a message for it.
-            let _ = self.after_answer(&reply, &reply.text, reply.cut_at_limit()).await;
-            self.run_calls(&reply.calls, parsed).await;
-            if !self.images.is_empty() {
-                self.replay.interrupt();
-            }
-            for image in std::mem::take(&mut self.images) {
-                let seq = self.session.user_message("[an image of read_image]", Source::Image);
-                self.history.push(Held { seq, message: image });
-            }
-            self.session.step_end(self.turn, self.step);
+            self.push_user(text, Source::User);
+            return Next::Step;
+        }
+        Next::Done(self.finished(report))
+    }
+
+    async fn after_calls(&mut self, reply: &Reply, parsed: Parsed) {
+        self.cut.start_anew();
+        // The hooks see an answer with calls too. None of them sends a message for it.
+        let _ = self.after_answer(reply, &reply.text, reply.cut_at_limit()).await;
+        self.run_calls(&reply.calls, parsed).await;
+        if !self.images.is_empty() {
+            self.replay.interrupt();
+        }
+        for image in std::mem::take(&mut self.images) {
+            let seq = self.session.user_message("[an image of read_image]", Source::Image);
+            self.history.push(Held { seq, message: image });
         }
     }
 
