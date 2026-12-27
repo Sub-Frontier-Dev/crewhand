@@ -34,7 +34,7 @@ The crate `crewhand-protocol` of this repository holds each record kind as a typ
 
 ## Token usage
 
-The report of a turn is the text of its last `assistant/message`. It spans several records when the length limit of the model cut an answer (finish reason `length`, no tool call) and crewhand asked for the rest. Then the report is the whole lines of each cut answer and the text of the answer after them. The outcome of `crewhand run` holds the report joined.
+The report of a turn is the text of its last `assistant/message`. It spans several records when the length limit of the model cut an answer (finish reason `length`, no tool call) and crewhand asked for the rest. Then the report is the kept part of each cut answer and the text of the answer after them. The kept part is the whole lines, or the whole text if it has no whole line. If the session stops before the rest comes, a resume reads the kept part back from these records. The outcome of `crewhand run` holds the report joined.
 
 The `usage` of an `assistant/message` and of a `compaction/summary` is `{"inputTokens", "outputTokens", "cacheReadTokens"}`. `inputTokens` does not hold the cached tokens. `outputTokens` is the whole answer, thinking included.
 

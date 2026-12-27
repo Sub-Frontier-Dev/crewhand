@@ -168,6 +168,7 @@ pub(crate) fn agent_for(shared: &Arc<Shared>, begin: Begin, sessions: &Path, cwd
             let mut agent = Agent::new(shared.clone(), Profile::main(&shared.config), session, replay.history);
             agent.set_last_prompt(replay.last_prompt, replay.sent_len);
             agent.goes_on();
+            agent.resume_rest(replay.rest);
             agent.resume_replay(replay.reasoning_replay.as_ref(), replay.turns_to_not_counted);
             if let Some(folder) = &replay.cwd {
                 agent.set_cwd(folder);

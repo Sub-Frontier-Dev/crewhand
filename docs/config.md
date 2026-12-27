@@ -206,7 +206,7 @@ A skill is a folder with a `SKILL.md` file. The file starts with YAML front matt
 |---|---|---|
 | `time_after_secs` | none | After this many seconds of work, one note on the time. |
 | `context` | false | A note when the context passes 50, 70 and 85 percent of the window. |
-| `continue_after_limit.row`, `.times` | off. With `{}`: 2, 8 | When an answer stops at the length limit, a message asks the model to go on. The whole lines of the cut answer stay in the report, in front of the next answer, unless the model calls a tool first. If the rest does not arrive, the outcome has `report_cut`. At most `row` times in a row and `times` times in one task. |
+| `continue_after_limit.row`, `.times` | off. With `{}`: 2, 8 | When an answer stops at the length limit, a message asks the model to go on. The whole lines of the cut answer, or its text if it has no whole line, stay in the report, in front of the next answer. If the model calls a tool first, they do not, and a message asks for a whole report. If the rest does not arrive, the outcome has `report_cut`. At most `row` times in a row and `times` times in one task. |
 
 ## limits
 

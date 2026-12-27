@@ -29,7 +29,9 @@ With `--output json` the result looks like this:
 
 `report_cut` is `true` when the report is not whole: the length limit of the model cut it, and its rest did not arrive. The model gave an empty answer to the request for the rest, or the limit cut more answers in a row than `notes.continue_after_limit` allows. `report` then holds what came. The status stays `completed` and the exit status stays 0, so a caller that needs a whole report must read this field. It is there only when it is `true`. With `--output text`, a line on standard error says the same.
 
-If the limit cut the report and the model then wrote the rest, `report` holds the answers joined, and there is no `report_cut`. The join is plain: the whole lines of the cut answer, then the next answer. A line that the model wrote again stands there twice.
+If the limit cut the report and the model then wrote the rest, `report` holds the answers joined, and there is no `report_cut`. The join is plain: the whole lines of the cut answer, then the next answer. If the cut answer has no whole line, its text stays as it is, and the next answer follows it without a line break. What the model wrote again stands there twice.
+
+If the turn stops before the rest comes, for example at a time limit, `report` is empty, and `--resume` goes on with it: the first answer of the resumed session is then joined as the rest. If the model calls a tool after a cut answer, the text of that answer is no part of the report. A message then tells the model to write its report whole. crewhand does not see whether the model did so, so `report_cut` is not set in this case.
 
 With `no_service` and `refused`, `server` says what the model server did, so that a caller can act on the right endpoint. Otherwise it is `null`.
 

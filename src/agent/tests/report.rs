@@ -19,6 +19,10 @@ async fn report_of(answers: Vec<Given>, edit: fn(&mut Config)) -> (Report, Folde
     (report, root)
 }
 
+/// The name of a case, the answers before and after a stop, each with whether the limit cut it, the
+/// report, and whether the report is cut.
+type ResumeCase<'a> = (&'a str, &'a [(&'a str, bool)], &'a [(&'a str, bool)], &'a str, bool);
+
 /// The name of a case, its answers, each with whether the length limit cut it, the report, and
 /// whether the report is cut.
 type ReportCase<'a> = (&'a str, &'a [(&'a str, bool)], &'a str, bool);
@@ -48,7 +52,8 @@ async fn the_report_holds_the_whole_lines_of_the_cut_answers_and_the_answer_afte
         ),
         ("a cut at the end of a line, in text that is not ASCII", &[("Größe: 3 µm\n", true), ("Länge: 4 µm", false)], "Größe: 3 µm\nLänge: 4 µm", false),
         ("line ends of Windows", &[("One.\r\nTwo.\r\nThr", true), ("Three.\r\n", false)], "One.\r\nTwo.\r\nThree.", false),
-        ("a cut in the first line", &[("I will read", true), ("Status: done", false)], "Status: done", false),
+        ("a report of one line", &[("{\"a\": [1, 2", true), ("3, 4], \"b\"", true), (": 5}", false)], "{\"a\": [1, 23, 4], \"b\": 5}", false),
+        ("a cut before the first letter", &[("", true), ("Status: done", false)], "Status: done", false),
     ])
     .await;
 }
@@ -76,7 +81,7 @@ async fn a_report_whose_rest_did_not_arrive_is_marked_as_cut() {
     check_reports(&[
         ("nothing follows", &[("Status: done\n\n## Task 1\nGo", true), ("", false)], "Status: done\n\n## Task 1", true),
         ("spaces follow", &[("Status: done\n\n## Task 1\nGo", true), (" \n", false)], "Status: done\n\n## Task 1", true),
-        ("nothing follows a cut in the first line", &[("Status: do", true), ("", false)], "", true),
+        ("nothing follows a cut in the first line", &[("Status: do", true), ("", false)], "Status: do", true),
         ("the limit cuts more answers in a row than the setting allows", &[("a\nb", true), ("b\nc", true), ("c\nd", true)], "a\nb\nc\nd", true),
         ("the model only thinks until the limit", &[("", true), ("", true), ("", true)], "", true),
     ])
@@ -85,13 +90,76 @@ async fn a_report_whose_rest_did_not_arrive_is_marked_as_cut() {
     assert_eq!((report.text.as_str(), report.cut), ("One.\nTw", true), "without the setting");
 }
 
+/// The text of a cut answer before a tool call is no part of the report, and the model hears it.
 #[tokio::test]
-async fn a_cut_answer_before_a_tool_call_is_no_part_of_the_report() {
+async fn a_tool_call_after_a_cut_answer_drops_its_text_and_asks_for_a_whole_report() {
     let text = |t: &str| json!({"content": t});
     let read = calls(&[("read", r#"{"file_path": "a.txt"}"#)]);
-    let answers = vec![(text("I look at it:\n- th"), "length"), (read, "tool_calls"), (text("Status: done"), "stop")];
-    let (report, _root) = report_of(answers, goes_on_after_the_limit).await;
-    assert_eq!((report.text.as_str(), report.cut), ("Status: done", false));
+    let open = calls(&[("read", r#"{"file_path": "a.t"#)]);
+    let hears = Text::NoteReportAnew.default_text();
+    let cases = [
+        ("a call after the cut", vec![(text("I look at it:\n- th"), "length"), (read.clone(), "tool_calls")], true),
+        ("a call that the limit cuts too", vec![(text("One.\nTw"), "length"), (open.clone(), "length")], true),
+        ("a cut inside a call", vec![(open, "length")], false),
+        ("a cut without a text", vec![(text(""), "length"), (read, "tool_calls")], false),
+    ];
+    for (name, mut answers, told) in cases {
+        answers.push((text("Status: done"), "stop"));
+        let (mut agent, bodies, _root) = scripted_agent_with(move |_: &Value, n| (answers[n].0.clone(), answers[n].1, 10), None, 10, goes_on_after_the_limit).await;
+        let report = agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+        assert_eq!((report.text.as_str(), report.cut), ("Status: done", false), "{name}");
+        let last = bodies.lock().unwrap().last().unwrap()["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["content"] == hears, told, "{name}: {last}");
+    }
+}
+
+/// The report of a second run of a session whose first run stopped after `answers`, with an error
+/// of the server at the next request.
+async fn resumed_report(answers: Vec<Given>, second: Vec<Given>) -> Report {
+    let (first_steps, all) = (answers.len(), [answers, vec![(json!({}), "")], second].concat());
+    let decide = move |_: &Value, n: usize| (all[n].0.clone(), all[n].1, 10);
+    let (mut agent, _bodies, root) = scripted_agent_with(decide, None, 10, |c| {
+        goes_on_after_the_limit(c);
+        c.endpoint.retry.max = 0;
+    })
+    .await;
+    assert!(matches!(agent.run_turn(None).await, Err(Stop::Failed(_))), "the request after {first_steps} answers fails");
+    let opened = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
+    let begin = crate::worker::Begin::Resume(Box::new(opened), "Go on.".into());
+    let (mut resumed, input) = crate::worker::agent_for(&agent.shared, begin, &root.join("sessions"), &root).unwrap();
+    resumed.run_turn(input).await.unwrap_or_else(|_| panic!("the second turn failed"))
+}
+
+#[tokio::test]
+async fn a_resumed_session_joins_the_rest_of_a_report_that_was_cut_before_the_stop() {
+    let given = |list: &[(&str, bool)]| -> Vec<Given> { list.iter().map(|(text, cut)| (json!({"content": text}), if *cut { "length" } else { "stop" })).collect() };
+    let cases: &[ResumeCase] = &[
+        ("one cut", &[("One.\nTw", true)], &[("Two.", false)], "One.\nTwo.", false),
+        ("two cuts", &[("One.\nTw", true), ("Two.\nTh", true)], &[("Three.", false)], "One.\nTwo.\nThree.", false),
+        ("a cut again after the stop", &[("One.\nTw", true)], &[("Two.\nTh", true), ("Three.", false)], "One.\nTwo.\nThree.", false),
+        ("a report of one line", &[("[1, 2", true)], &[(", 3]", false)], "[1, 2, 3]", false),
+        ("nothing follows", &[("One.\nTw", true)], &[("", false)], "One.", true),
+    ];
+    for (name, first, second, expected, cut) in cases {
+        let report = resumed_report(given(first), given(second)).await;
+        assert_eq!((report.text.as_str(), report.cut), (*expected, *cut), "{name}");
+    }
+    let read = (calls(&[("read", r#"{"file_path": "a.txt"}"#)]), "tool_calls");
+    let report = resumed_report([given(&[("One.\nTw", true)]), vec![read]].concat(), given(&[("Whole.", false)])).await;
+    assert_eq!(report.text, "Whole.", "a tool call before the stop dropped the text");
+}
+
+#[tokio::test]
+async fn a_turn_after_a_cut_report_that_ended_its_turn_starts_a_new_report() {
+    let answers = [("One.\nTw", "length"), ("", "stop"), ("New.", "stop")];
+    let (mut agent, _bodies, root) = scripted_agent_with(move |_: &Value, n| (json!({"content": answers[n].0}), answers[n].1, 10), None, 10, goes_on_after_the_limit).await;
+    let first = agent.run_turn(None).await.unwrap_or_else(|_| panic!("the first turn failed"));
+    assert_eq!((first.text.as_str(), first.cut), ("One.", true));
+    let opened = Session::open(&root.join("sessions"), &agent.session.id).unwrap();
+    let begin = crate::worker::Begin::Resume(Box::new(opened), "Write it again.".into());
+    let (mut resumed, input) = crate::worker::agent_for(&agent.shared, begin, &root.join("sessions"), &root).unwrap();
+    let second = resumed.run_turn(input).await.unwrap_or_else(|_| panic!("the second turn failed"));
+    assert_eq!((second.text.as_str(), second.cut), ("New.", false));
 }
 
 #[tokio::test]
@@ -111,19 +179,44 @@ async fn an_answer_hook_judges_the_whole_report_and_its_message_starts_a_new_one
     assert_eq!(report.text, "Three.");
 }
 
-/// A lead whose helper ends while the lead writes a report that the limit cut. `helper` is the
-/// last answer of the helper. Gives the report of the lead and its last request.
-async fn report_beside_a_helper(helper: Given) -> (Report, String) {
+#[tokio::test]
+async fn a_notice_that_waits_at_the_cut_comes_after_the_rest() {
+    let notices: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>> = Arc::default();
+    let sender = notices.clone();
+    let decide = move |_: &Value, n: usize| match n {
+        0 => {
+            // A job ends while the model writes the answer that the limit cuts.
+            sender.lock().unwrap().as_ref().unwrap().send("The job ended.".into()).unwrap();
+            (json!({"content": "One.\nTw"}), "length", 10)
+        }
+        1 => (json!({"content": "Two."}), "stop", 10),
+        _ => (json!({"content": "New."}), "stop", 10),
+    };
+    let (mut agent, bodies, _root) = scripted_agent_with(decide, None, 10, goes_on_after_the_limit).await;
+    *notices.lock().unwrap() = Some(agent.notices_tx.clone());
+    let report = agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let asked: Vec<Vec<String>> = bodies.lock().unwrap().iter().map(texts_of).collect();
+    assert_eq!(asked.len(), 3);
+    assert!(asked[1].last().unwrap().contains("<kept-end>\nOne.\n</kept-end>") && !asked[1].contains(&"The job ended.".to_string()), "{:?}", asked[1]);
+    assert_eq!(asked[2][asked[2].len() - 2..], ["Two.", "The job ended."]);
+    assert_eq!((report.text.as_str(), report.cut), ("New.", false), "an answer to a message is a new report");
+}
+
+fn texts_of(body: &Value) -> Vec<String> {
+    body["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// A lead that writes a report in the answers `lead` while its helper runs, and then answers the
+/// notice of the helper, whose last answer is `helper`. Gives the report and the last request.
+async fn report_beside_a_helper(lead: Vec<Given>, helper: Given) -> (Report, String) {
     let decide = move |body: &Value, _: usize| {
         let messages = body["messages"].as_array().unwrap();
-        let (tool_ran, text) = (messages.iter().any(|m| m["role"] == "tool"), body.to_string());
-        let (delta, finish) = match (is_helper(body), tool_ran) {
-            (true, false) => (calls(&[("bash", r#"{"command": "sleep 1"}"#)]), "tool_calls"),
-            (true, true) => helper.clone(),
-            (false, false) => (calls(&[("start_researcher", r#"{"description": "find", "prompt": "Find it.", "name": "res-a"}"#)]), "tool_calls"),
-            (false, true) if text.contains("Helper res-a") => (json!({"content": "The report stands."}), "stop"),
-            (false, true) if text.contains("<kept-end>") => (json!({"content": "Two."}), "stop"),
-            (false, true) => (json!({"content": "One.\nTw"}), "length"),
+        let answered = messages.iter().filter(|m| m["role"] == "assistant").count();
+        let (delta, finish) = match (is_helper(body), answered) {
+            (true, 0) => (calls(&[("bash", r#"{"command": "sleep 1"}"#)]), "tool_calls"),
+            (true, _) => helper.clone(),
+            (false, 0) => (calls(&[("start_researcher", r#"{"description": "find", "prompt": "Find it.", "name": "res-a"}"#)]), "tool_calls"),
+            (false, n) => lead.get(n - 1).cloned().unwrap_or((json!({"content": "New one.\nNew two."}), "stop")),
         };
         (delta, finish, 10)
     };
@@ -134,20 +227,23 @@ async fn report_beside_a_helper(helper: Given) -> (Report, String) {
     })
     .await;
     let report = agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
-    let last = bodies.lock().unwrap().iter().rfind(|b| !is_helper(b)).unwrap().to_string();
+    let last = bodies.lock().unwrap().iter().rfind(|b| !is_helper(b)).map(|b| texts_of(b).pop().unwrap()).unwrap();
     (report, last)
 }
 
 #[tokio::test]
-async fn a_message_of_a_helper_during_a_cut_report_loses_no_line_of_it() {
-    let (report, last) = report_beside_a_helper((json!({"content": "FOUND-IT"}), "stop")).await;
-    assert_eq!((report.text.as_str(), report.cut), ("One.\nTwo.\nThe report stands.", false));
-    assert!(last.contains("Helper res-a finished."), "{last}");
+async fn an_answer_after_the_message_of_a_helper_is_a_new_report_also_when_the_one_before_was_joined() {
+    let text = |t: &str| json!({"content": t});
+    for lead in [vec![(text("One.\nTwo."), "stop")], vec![(text("One.\nTw"), "length"), (text("Two."), "stop")]] {
+        let (report, last) = report_beside_a_helper(lead, (text("FOUND-IT"), "stop")).await;
+        assert_eq!((report.text.as_str(), report.cut), ("New one.\nNew two.", false));
+        assert!(last.contains("Helper res-a finished."), "{last}");
+    }
 }
 
 #[tokio::test]
 async fn a_lead_hears_that_the_report_of_its_helper_is_cut() {
     // The limit cuts each answer of the helper.
-    let (_, last) = report_beside_a_helper((json!({"content": "FOUND-HALF"}), "length")).await;
+    let (_, last) = report_beside_a_helper(vec![(json!({"content": "One."}), "stop")], (json!({"content": "FOUND-HALF"}), "length")).await;
     assert!(last.contains("the length limit of its model cut its report") && last.contains("FOUND-HALF"), "{last}");
 }

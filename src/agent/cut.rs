@@ -1,7 +1,7 @@
 //! The report of a turn, also when the length limit of the model cut it (`notes.continue_after_limit`).
-//! This module owns two rules. The report is the last answer, behind the whole lines of each cut
-//! answer that the model was asked to go on with. A report whose rest did not arrive is marked as
-//! cut. The join never guesses: a line that the model writes twice stands in the report twice.
+//! `Rest` owns the rule of the report, for the loop and for the replay of a session. The report is
+//! the last answer. Only after a request for the rest of a cut answer does the kept text of that
+//! answer stand in front. The join never guesses: what the model writes twice stands there twice.
 
 use crate::config::ContinueAfterLimit;
 use crate::prompts::{Prompts, Text};
@@ -16,8 +16,66 @@ pub(crate) struct Report {
     pub text: String,
     /// The length limit cut the report, and its rest did not arrive.
     pub cut: bool,
-    /// The report holds lines of an answer before the last one.
-    joined: bool,
+}
+
+/// What the next answer goes on with. None: it starts a new report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Rest(Option<String>);
+
+impl Rest {
+    /// The report that ends with an answer without calls. The answer after it starts a new one.
+    pub(crate) fn report(&mut self, answer: &str, cut: bool) -> Report {
+        let kept = self.0.take();
+        let missing = kept.is_some() && answer.trim().is_empty();
+        Report { text: kept.unwrap_or_default() + answer, cut: cut || missing }
+    }
+
+    /// The next answer brings the rest of `report`.
+    pub(crate) fn expect(&mut self, report: &Report) {
+        self.0 = Some(Kept::of(&report.text).text().to_string());
+    }
+
+    /// The model was still at work, or the turn is over. True if a text is dropped with it.
+    pub(crate) fn drop(&mut self) -> bool {
+        self.0.take().is_some_and(|kept| !kept.is_empty())
+    }
+}
+
+/// The part of a cut report that stays.
+#[derive(Debug, PartialEq, Eq)]
+enum Kept<'a> {
+    Nothing,
+    /// The whole lines. A model seldom goes on inside a line without a fault, so it writes the cut one again.
+    Lines(&'a str),
+    /// The report has no whole line, such as JSON in one line, so the model goes on inside it.
+    PartOfLine(&'a str),
+}
+
+impl<'a> Kept<'a> {
+    fn of(report: &'a str) -> Kept<'a> {
+        let lines = report.rfind('\n').and_then(|last| report.get(..=last)).unwrap_or_default();
+        match (lines.trim().is_empty(), report.trim().is_empty()) {
+            (_, true) => Kept::Nothing,
+            (true, false) => Kept::PartOfLine(report),
+            (false, false) => Kept::Lines(lines),
+        }
+    }
+
+    fn text(&self) -> &'a str {
+        match self {
+            Kept::Nothing => "",
+            Kept::Lines(text) | Kept::PartOfLine(text) => text,
+        }
+    }
+
+    /// The request for the rest.
+    fn request(&self, prompts: &Prompts) -> String {
+        match self {
+            Kept::Nothing => prompts.get(Text::NoteContinue).to_string(),
+            Kept::Lines(text) => prompts.fill(Text::NoteContinueReport, &[("end", end_of(text.trim_end()))]),
+            Kept::PartOfLine(text) => prompts.fill(Text::NoteContinueLine, &[("end", end_of(text))]),
+        }
+    }
 }
 
 pub(super) struct CutAnswers {
@@ -25,43 +83,43 @@ pub(super) struct CutAnswers {
     limits: Option<ContinueAfterLimit>,
     in_row: u32,
     all: u32,
-    /// The lines that stand before the next answer.
-    kept: String,
-    /// The next answer has to bring the rest of a cut one.
-    asked: bool,
-    /// The kept lines lack a rest that did not arrive.
-    gap: bool,
+    rest: Rest,
 }
 
 impl CutAnswers {
     pub(super) fn new(limits: Option<ContinueAfterLimit>) -> CutAnswers {
-        CutAnswers { limits, in_row: 0, all: 0, kept: String::new(), asked: false, gap: false }
+        CutAnswers { limits, in_row: 0, all: 0, rest: Rest::default() }
     }
 
-    /// Drops the kept lines: a new turn starts, a hook sent its message, or the model called a tool
-    /// and so was still at work.
-    pub(super) fn start_anew(&mut self) {
-        self.kept.clear();
-        (self.asked, self.gap) = (false, false);
-    }
-
-    /// An answer that the limit did not cut ends a row of cut answers.
-    pub(super) fn count(&mut self, cut: bool) {
-        if !cut {
-            self.in_row = 0;
+    /// The rest that the last turn of a continued session asked for and did not get.
+    pub(super) fn resume(&mut self, rest: Rest) {
+        if self.limits.is_some() {
+            self.rest = rest;
         }
     }
 
-    /// The report that ends with an answer without calls.
-    pub(super) fn report(&mut self, answer: &str, cut: bool) -> Report {
-        let rest_is_missing = std::mem::take(&mut self.asked) && answer.trim().is_empty();
-        let joined = !self.kept.is_empty();
-        let text = std::mem::take(&mut self.kept) + answer;
-        Report { text, cut: cut || rest_is_missing || self.gap, joined }
+    /// The next answer has to bring the rest of a report.
+    pub(super) fn awaits_rest(&self) -> bool {
+        self.rest.0.is_some()
     }
 
-    /// The message that asks the model for the rest of a report that ends with a cut answer: at
-    /// most `row` times without a whole answer in between, and `times` times in one task.
+    pub(super) fn report(&mut self, answer: &str, cut: bool) -> Report {
+        if !cut {
+            self.in_row = 0;
+        }
+        self.rest.report(answer, cut)
+    }
+
+    /// The model called a tool. If that drops the start of a report, the model hears it.
+    pub(super) fn tool_step(&mut self, cut: bool, prompts: &Prompts) -> Option<String> {
+        if !cut {
+            self.in_row = 0;
+        }
+        self.rest.drop().then(|| prompts.get(Text::NoteReportAnew).to_string())
+    }
+
+    /// The request for the rest of a report that ends with a cut answer: at most `row` times
+    /// without a whole answer in between, and `times` times in one task.
     pub(super) fn go_on(&mut self, report: &Report, prompts: &Prompts) -> Option<String> {
         let limits = self.limits?;
         if self.in_row >= limits.row || self.all >= limits.times {
@@ -69,28 +127,9 @@ impl CutAnswers {
         }
         self.in_row += 1;
         self.all += 1;
-        self.asked = true;
-        let lines = whole_lines(&report.text);
-        if lines.trim().is_empty() {
-            return Some(prompts.get(Text::NoteContinue).to_string());
-        }
-        self.kept = lines.to_string();
-        Some(prompts.fill(Text::NoteContinueReport, &[("end", end_of(lines.trim_end()))]))
+        self.rest.expect(report);
+        Some(Kept::of(&report.text).request(prompts))
     }
-
-    /// A message of a helper or a job comes after `report`, and the next answer can be a short word
-    /// on it. A report of several answers, or one without its rest, then stays in front.
-    pub(super) fn keep(&mut self, report: Report) {
-        if (report.joined || report.cut) && !report.text.trim().is_empty() {
-            self.kept = report.text + "\n";
-            self.gap = report.cut;
-        }
-    }
-}
-
-/// A model seldom goes on in the middle of a line without a fault, so it writes the cut line again.
-fn whole_lines(text: &str) -> &str {
-    text.rfind('\n').and_then(|last| text.get(..=last)).unwrap_or_default()
 }
 
 fn end_of(text: &str) -> &str {
@@ -102,67 +141,66 @@ fn end_of(text: &str) -> &str {
 mod tests {
     use super::*;
 
-    /// The name of a case, its answers, each with whether the limit cut it, the report, and whether
-    /// it is cut. A message of a helper comes after each answer but the last.
-    type Case<'a> = (&'a str, &'a [(&'a str, bool)], &'a str, bool);
-
     fn row(row: u32, times: u32) -> CutAnswers {
         CutAnswers::new(Some(ContinueAfterLimit { row, times }))
     }
 
     fn cut_report(text: &str) -> Report {
-        Report { text: text.into(), cut: true, joined: false }
+        Report { text: text.into(), cut: true }
     }
 
     #[test]
     fn the_agent_goes_on_so_often_in_a_row_and_in_all() {
         let (mut cut, prompts) = (row(2, 3), Prompts::default());
         let goes_on = |cut: &mut CutAnswers| {
-            cut.count(true);
-            cut.go_on(&cut_report("a"), &prompts).is_some()
+            let report = cut.report("a", true);
+            cut.go_on(&report, &prompts).is_some()
         };
         assert!(goes_on(&mut cut) && goes_on(&mut cut));
         assert!(!goes_on(&mut cut), "two in a row");
-        cut.count(false);
+        cut.report("whole", false);
         assert!(goes_on(&mut cut), "a whole answer starts the row again");
-        cut.count(false);
+        cut.tool_step(false, &prompts);
         assert!(!goes_on(&mut cut), "three in all");
         assert!(!goes_on(&mut CutAnswers::new(None)), "without the setting");
     }
 
     #[test]
-    fn the_message_shows_the_end_of_the_kept_lines_in_a_border() {
-        let (mut cut, prompts) = (row(9, 9), Prompts::default());
-        let long = format!("START\n{}\nlast é\nhal", "ü".repeat(SHOWN_END));
-        let message = cut.go_on(&cut_report(&long), &prompts).unwrap();
-        assert!(message.contains("ü\nlast é\n</kept-end>") && !message.contains("START") && !message.contains("hal\n"), "{message}");
-        for no_line in ["", "one line", "\n\nx"] {
-            assert_eq!(cut.go_on(&cut_report(no_line), &prompts).as_deref(), Some(prompts.get(Text::NoteContinue)), "{no_line:?}");
+    fn the_whole_lines_of_a_cut_report_stay_or_its_one_line_as_it_is() {
+        for (report, kept) in [
+            ("", Kept::Nothing),
+            (" \n\n", Kept::Nothing),
+            ("One.\nTw", Kept::Lines("One.\n")),
+            ("One.\r\n", Kept::Lines("One.\r\n")),
+            ("{\"a\": [1, ", Kept::PartOfLine("{\"a\": [1, ")),
+            ("\n\n{\"a\": \"é", Kept::PartOfLine("\n\n{\"a\": \"é")),
+        ] {
+            assert_eq!(Kept::of(report), kept, "{report:?}");
         }
     }
 
     #[test]
-    fn a_message_of_a_helper_keeps_a_joined_report_and_a_gap_stays_a_gap() {
-        let cases: [Case; 4] = [
-            ("a whole report", &[("One.", false), ("Two.", false)], "Two.", false),
-            ("a cut report whose rest nothing asked for", &[("One.\nTw", true), ("Yes.", false)], "One.\nTw\nYes.", true),
-            ("a gap before two messages", &[("One.\nTw", true), ("Yes.", false), ("No.", false)], "One.\nTw\nYes.\nNo.", true),
-            ("a cut answer without a text", &[("", true), ("One.", false)], "One.", false),
-        ];
-        for (name, answers, expected, gap) in cases {
-            let mut cut = CutAnswers::new(None);
-            let mut last = None;
-            for (answer, is_cut) in answers {
-                if let Some(report) = last.take() {
-                    cut.keep(report);
-                }
-                last = Some(cut.report(answer, *is_cut));
-            }
-            let report = last.unwrap();
-            assert_eq!((report.text.as_str(), report.cut), (expected, gap), "{name}");
-            cut.keep(report);
-            cut.start_anew();
-            assert_eq!(cut.report("New.", false), Report { text: "New.".into(), cut: false, joined: false }, "{name}: a new turn");
+    fn the_request_shows_the_end_of_the_kept_text_in_a_border() {
+        let (mut cut, prompts) = (row(9, 9), Prompts::default());
+        let long = "ü".repeat(SHOWN_END);
+        let lines = cut.go_on(&cut_report(&format!("START\n{long}\nlast é\nhal")), &prompts).unwrap();
+        assert!(lines.contains("ü\nlast é\n</kept-end>") && !lines.contains("START") && !lines.contains("hal\n"), "{lines}");
+        let line = cut.go_on(&cut_report(&format!("START {long} é, ")), &prompts).unwrap();
+        assert!(line.contains("ü é, </kept-end>") && !line.contains("START"), "{line}");
+        assert_eq!(cut.go_on(&cut_report(""), &prompts).as_deref(), Some(prompts.get(Text::NoteContinue)));
+        assert!(cut.awaits_rest() && cut.report("", false).cut, "nothing came, also for an answer without a text");
+    }
+
+    #[test]
+    fn a_continued_session_takes_the_rest_only_with_the_setting() {
+        let rest = || {
+            let mut rest = Rest::default();
+            rest.expect(&cut_report("One.\nTw"));
+            rest
+        };
+        for (mut cut, expected) in [(row(2, 8), "One.\nTwo."), (CutAnswers::new(None), "Two.")] {
+            cut.resume(rest());
+            assert_eq!(cut.report("Two.", false).text, expected);
         }
     }
 }

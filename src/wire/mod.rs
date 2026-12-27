@@ -214,9 +214,14 @@ pub(crate) struct Served {
     pub headers: BTreeMap<String, String>,
 }
 
+/// The finish reason of an answer that the length limit of the model cut.
+pub(crate) fn cut_at_limit(finish: &str) -> bool {
+    finish == "length"
+}
+
 impl Reply {
     pub(crate) fn cut_at_limit(&self) -> bool {
-        self.finish == "length"
+        cut_at_limit(&self.finish)
     }
 
     /// The server stopped the answer because its filter judged the content, not because the model ended it.

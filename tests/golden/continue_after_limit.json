@@ -407,7 +407,7 @@
             "role": "assistant"
           },
           {
-            "content": "Your last answer reached the length limit and was cut off. Think only shortly. Now take the next step with one tool call. If the task is at its end, write your report.",
+            "content": "Your last answer reached the length limit and was cut off inside its first line. Its text is kept. This is how the kept text ends:\n\n<kept-end>part one</kept-end>\n\nIf that answer was your report, your next answer goes directly after the last character shown, with no line break between them. Write only the text that follows it. Write no introduction and do not repeat a part of the text. Think only shortly.\n\nIf you were still at work, take the next step with one tool call. After a tool call, the kept text does not count, so your report must then be whole.",
             "role": "user"
           }
         ],
@@ -796,7 +796,7 @@
             "role": "assistant"
           },
           {
-            "content": "Your last answer reached the length limit and was cut off. Think only shortly. Now take the next step with one tool call. If the task is at its end, write your report.",
+            "content": "Your last answer reached the length limit and was cut off inside its first line. Its text is kept. This is how the kept text ends:\n\n<kept-end>part one</kept-end>\n\nIf that answer was your report, your next answer goes directly after the last character shown, with no line break between them. Write only the text that follows it. Write no introduction and do not repeat a part of the text. Think only shortly.\n\nIf you were still at work, take the next step with one tool call. After a tool call, the kept text does not count, so your report must then be whole.",
             "role": "user"
           },
           {
@@ -804,7 +804,7 @@
             "role": "assistant"
           },
           {
-            "content": "Your last answer reached the length limit and was cut off. Think only shortly. Now take the next step with one tool call. If the task is at its end, write your report.",
+            "content": "Your last answer reached the length limit and was cut off inside its first line. Its text is kept. This is how the kept text ends:\n\n<kept-end>part onepart two</kept-end>\n\nIf that answer was your report, your next answer goes directly after the last character shown, with no line break between them. Write only the text that follows it. Write no introduction and do not repeat a part of the text. Think only shortly.\n\nIf you were still at work, take the next step with one tool call. After a tool call, the kept text does not count, so your report must then be whole.",
             "role": "user"
           }
         ],
@@ -1174,7 +1174,7 @@
   "results": [
     {
       "exit": 0,
-      "report": "part three",
+      "report": "part onepart twopart three",
       "report_cut": true
     }
   ],
@@ -1658,7 +1658,7 @@
         "data": {
           "content": [
             {
-              "text": "Your last answer reached the length limit and was cut off. Think only shortly. Now take the next step with one tool call. If the task is at its end, write your report.",
+              "text": "Your last answer reached the length limit and was cut off inside its first line. Its text is kept. This is how the kept text ends:\n\n<kept-end>part one</kept-end>\n\nIf that answer was your report, your next answer goes directly after the last character shown, with no line break between them. Write only the text that follows it. Write no introduction and do not repeat a part of the text. Think only shortly.\n\nIf you were still at work, take the next step with one tool call. After a tool call, the kept text does not count, so your report must then be whole.",
               "type": "text"
             }
           ],
@@ -1720,7 +1720,7 @@
         "data": {
           "content": [
             {
-              "text": "Your last answer reached the length limit and was cut off. Think only shortly. Now take the next step with one tool call. If the task is at its end, write your report.",
+              "text": "Your last answer reached the length limit and was cut off inside its first line. Its text is kept. This is how the kept text ends:\n\n<kept-end>part onepart two</kept-end>\n\nIf that answer was your report, your next answer goes directly after the last character shown, with no line break between them. Write only the text that follows it. Write no introduction and do not repeat a part of the text. Think only shortly.\n\nIf you were still at work, take the next step with one tool call. After a tool call, the kept text does not count, so your report must then be whole.",
               "type": "text"
             }
           ],

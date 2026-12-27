@@ -14,11 +14,11 @@ crewhand run -c FILE... -> cli.rs -> Config (config.rs, with the types of crewha
 
 `agent::Agent::run_turn` repeats steps until the model answers without a tool call:
 
-1. Deliver waiting notices, such as the end of a background job or of a helper.
+1. Deliver waiting notices, such as the end of a background job or of a helper. While the rest of a cut report is due, they wait.
 2. Compact the history if it is too long (`compact.rs`). Cut long tool results if that is enough. Otherwise summarize the older messages, with a request that looks like the last one so that the server can use its prompt cache. The `before_compact` and `after_compact` hooks run around a summary.
 3. Send the request (`llm.rs`): the system prompt, the history and the tool schemas, streamed, with retries. The wire format of the server (`wire/`) makes the body and reads the answer.
 4. Judge from the prompt tokens whether the server counted the reasoning of the answer before (`replay.rs`). Record the answer and the verdict in the session (`session.rs`).
-5. Ask the `after_answer` hooks. An answer without calls ends the turn, unless a hook sends a message or helpers still run.
+5. If the length limit cut an answer without calls, ask the model for the rest (`agent/cut.rs`). Else ask the `after_answer` hooks. An answer without calls ends the turn, unless a hook sends a message or helpers still run.
 6. For each tool call: the repeat guard (`repeat.rs`), the check of the arguments against the schema, the `before_tool` hooks, the tool, and the `after_tool` hooks. Calls that only read run at the same time. The results keep the order of the calls.
 
 ## Modules

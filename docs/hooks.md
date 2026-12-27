@@ -70,7 +70,7 @@ The hook fails open: a failure prints a warning on standard error, and the resul
 
 ## after_answer
 
-Runs after each answer of the model without tool calls, before that answer becomes the final answer. If helpers still work, the agent waits for them first, and the hook sees the answer that comes after. An answer has no tool, so an `after_answer` hook has no `tools` list. The hook can send a message. The agent then goes on with it as the next user message.
+Runs after an answer of the model without tool calls, before that answer becomes the final answer. It does not run after an answer that the length limit cut if crewhand asks for the rest. If helpers still work, the agent waits for them first, and the hook sees the answer that comes after. An answer has no tool, so an `after_answer` hook has no `tools` list. The hook can send a message. The agent then goes on with it as the next user message.
 
 Input:
 
