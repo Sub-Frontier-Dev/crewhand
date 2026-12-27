@@ -413,8 +413,10 @@ impl Replay {
         }
     }
 
-    /// Follows the answers as the loop does. No record says that the rest was asked for. A cut
-    /// answer without calls that did not end its turn stands for it.
+    /// Follows the answers with the join of the loop, but without the limits of `continue_after_limit`.
+    /// So it expects a rest also after a cut answer that the loop asked no rest of, if the turn did
+    /// not complete after it. The kept text then stands in front of a new report: the report holds more
+    /// than the loop would give, never less, and its reader sees that.
     fn take_rest(&mut self, answer: &Answer, cut: bool) {
         if !answer.calls.is_empty() {
             self.rest.drop();

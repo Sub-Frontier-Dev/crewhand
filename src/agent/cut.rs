@@ -91,6 +91,11 @@ impl CutAnswers {
         CutAnswers { limits, in_row: 0, all: 0, rest: Rest::default() }
     }
 
+    /// A row of cut answers ends with its turn. `times` still bounds all turns together.
+    pub(super) fn start_turn(&mut self) {
+        self.in_row = 0;
+    }
+
     /// The rest that the last turn of a continued session asked for and did not get.
     pub(super) fn resume(&mut self, rest: Rest) {
         if self.limits.is_some() {
@@ -162,6 +167,12 @@ mod tests {
         assert!(goes_on(&mut cut), "a whole answer starts the row again");
         cut.tool_step(false, &prompts);
         assert!(!goes_on(&mut cut), "three in all");
+        let mut cut = row(1, 2);
+        assert!(goes_on(&mut cut) && !goes_on(&mut cut), "one in a row");
+        cut.start_turn();
+        assert!(goes_on(&mut cut), "a new turn starts the row again");
+        cut.start_turn();
+        assert!(!goes_on(&mut cut), "two in all, over the turns");
         assert!(!goes_on(&mut CutAnswers::new(None)), "without the setting");
     }
 
