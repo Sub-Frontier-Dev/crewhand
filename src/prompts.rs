@@ -59,7 +59,10 @@ texts! {
     NoteTime = "note-time",
     /// `{percent}`, `{used}`, `{window}`.
     NoteContext = "note-context",
+    /// After an answer that the length limit cut before the end of its first line.
     NoteContinue = "note-continue",
+    /// After an answer that the length limit cut later, whose whole lines stay in the report: `{end}`.
+    NoteContinueReport = "note-continue-report",
     /// `{name}`, `{report}`.
     HelperFinished = "helper-finished",
     /// `{name}`, `{error}`.

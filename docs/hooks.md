@@ -78,7 +78,7 @@ Input:
 {"event": "after_answer", "session_id": "…", "cwd": "/work", "text": "Status: done …", "cut_at_limit": false}
 ```
 
-`cut_at_limit` is true if the answer stopped at the length limit of the model.
+`text` is the report that the turn would end with. If the answer goes on after an answer that the length limit cut, `text` holds the lines of both. `cut_at_limit` is true if the answer stopped at the length limit of the model. If `continue_after_limit` is on, its message goes before that of a hook.
 
 Output: `{"continue": "MESSAGE"}`, or an empty output to accept the answer.
 
