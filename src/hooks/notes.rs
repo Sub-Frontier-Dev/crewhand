@@ -1,6 +1,6 @@
 //! The built-in notes, as hooks: the time note and the context note. The config turns each one on
 //! (`notes`). Each keeps its own state for its agent. The request to go on after an answer that
-//! stopped at the length limit is in `agent/cut.rs`.
+//! stopped at the length limit is in `agent/cut.rs`, because it also changes the report.
 
 use super::{Call, Compaction, Done, Facts, Hook, Pending};
 use crate::config::Notes;

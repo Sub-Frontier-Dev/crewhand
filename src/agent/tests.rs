@@ -10,11 +10,12 @@ fn coder(choice: Choice) -> Profile {
     Profile { helper: false, choice, persona: "You are a coder.".into(), hidden: Vec::new(), skill_dirs: Vec::new() }
 }
 
-type Decide = fn(&Value, usize) -> (Value, &'static str, u64);
+type Step = (Value, &'static str, u64);
+type Decide = fn(&Value, usize) -> Step;
 
 /// A model server whose answer `decide` gives from the body and the number of the request:
 /// the delta, the finish reason and the prompt tokens.
-async fn scripted_model(bodies: Arc<Mutex<Vec<Value>>>, decide: Decide) -> String {
+async fn scripted_model(bodies: Arc<Mutex<Vec<Value>>>, decide: impl Fn(&Value, usize) -> Step + Send + Sync + 'static) -> String {
     serve(move |request| {
         let mut bodies = bodies.lock().unwrap();
         let (delta, finish, prompt) = decide(&request.body, bodies.len());
@@ -36,7 +37,12 @@ async fn scripted_agent(decide: Decide, window: Option<u64>, big: usize) -> (Age
     scripted_agent_with(decide, window, big, |_| {}).await
 }
 
-async fn scripted_agent_with(decide: Decide, window: Option<u64>, big: usize, edit: fn(&mut Config)) -> (Agent, Arc<Mutex<Vec<Value>>>, Folder) {
+async fn scripted_agent_with(
+    decide: impl Fn(&Value, usize) -> Step + Send + Sync + 'static,
+    window: Option<u64>,
+    big: usize,
+    edit: fn(&mut Config),
+) -> (Agent, Arc<Mutex<Vec<Value>>>, Folder) {
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let url = scripted_model(bodies.clone(), decide).await;
     let root = Folder::new();
@@ -817,4 +823,75 @@ async fn a_helper_sends_the_session_id_of_the_lead_with_the_scope_root_and_its_o
     assert_eq!((endpoint.headers["x-session-affinity"].as_str(), endpoint.headers["x-session-id"].as_str()), (lead.as_str(), lead.as_str()), "each header of the list");
     let (lead, helper, keys, _, _root) = session_ids_sent(affinity).await;
     assert_eq!(keys, [(true, json!(helper)), (false, json!(lead))], "own: each agent sends its own id");
+}
+
+/// An answer with its finish reason.
+type Given = (Value, &'static str);
+
+/// The report of a turn whose model gives `answers` in their order, each with its finish reason,
+/// and the number of its requests.
+async fn report_of(answers: Vec<Given>, edit: fn(&mut Config)) -> (String, usize, Folder) {
+    let decide = move |_: &Value, n: usize| (answers[n].0.clone(), answers[n].1, 10);
+    let (mut agent, bodies, root) = scripted_agent_with(decide, None, 10, edit).await;
+    let report = agent.run_turn(None).await.unwrap_or_else(|_| panic!("the turn failed"));
+    let requests = bodies.lock().unwrap().len();
+    (report, requests, root)
+}
+
+fn goes_on_after_the_limit(config: &mut Config) {
+    config.notes.continue_after_limit = Some(crate::config::ContinueAfterLimit::default());
+}
+
+#[tokio::test]
+async fn the_report_holds_the_whole_lines_of_the_answers_that_the_limit_cut() {
+    let text = |t: &str| json!({"content": t});
+    let read = || calls(&[("read", r#"{"file_path": "a.txt"}"#)]);
+    let cases: Vec<(&str, Vec<Given>, &str)> = vec![
+        (
+            "a plan that is cut inside a code block",
+            vec![(text("Status: done\n\n## Task 1\n\n```sh\nmake\ngrep -q \"FA"), "length"), (text("grep -q \"FAKE\" log\n```\n\n## Task 2\n"), "stop")],
+            "Status: done\n\n## Task 1\n\n```sh\nmake\ngrep -q \"FAKE\" log\n```\n\n## Task 2",
+        ),
+        (
+            "a review that is cut twice",
+            vec![(text("1. must fix: a\n2. must"), "length"), (text("2. must fix: b\n3. ni"), "length"), (text("3. nit: c\n\nVerdict: fix first"), "stop")],
+            "1. must fix: a\n2. must fix: b\n3. nit: c\n\nVerdict: fix first",
+        ),
+        (
+            "a report that is cut at the end of a line, in text that is not ASCII",
+            vec![(text("Größe: 3 µm\n"), "length"), (text("Länge: 4 µm"), "stop")],
+            "Größe: 3 µm\nLänge: 4 µm",
+        ),
+        (
+            "a report that the model writes again from its start",
+            vec![(text("Status: done\n\nOne.\nTw"), "length"), (text("Status: done\n\nOne. Two."), "stop")],
+            "Status: done\n\nOne. Two.",
+        ),
+        ("an answer that is cut in its first line", vec![(text("I will read"), "length"), (text("Status: done"), "stop")], "Status: done"),
+        ("an answer that is cut while the model thinks", vec![(json!({"reasoning_content": "Hm.\nSo"}), "length"), (text("Status: done"), "stop")], "Status: done"),
+        ("a cut answer in the middle of the work", vec![(text("I look at it:\n- th"), "length"), (read(), "tool_calls"), (text("Status: done"), "stop")], "Status: done"),
+        ("the limit cuts more answers than the setting allows", vec![(text("a\nb"), "length"), (text("b\nc"), "length"), (text("c\nd"), "length")], "a\nb\nc\nd"),
+    ];
+    for (name, answers, expected) in cases {
+        let steps = answers.len();
+        let (report, requests, _root) = report_of(answers, goes_on_after_the_limit).await;
+        assert_eq!((report.as_str(), requests), (expected, steps), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_hook_judges_the_whole_report_and_its_message_starts_a_new_one() {
+    let text = |t: &str| json!({"content": t});
+    let answers = vec![(text("One.\nTw"), "length"), (text("Two."), "stop"), (text("Three."), "stop")];
+    let (report, _, root) = report_of(answers, |c| {
+        goes_on_after_the_limit(c);
+        // The hook sends a message for each answer up to the second.
+        c.hooks =
+            vec![hook(crate::config::HookEvent::AfterAnswer, "cat >> seen.jsonl; echo >> seen.jsonl; [ $(grep -c . seen.jsonl) -gt 2 ] || echo '{\"continue\": \"Again.\"}'", 10)];
+    })
+    .await;
+    let seen = std::fs::read_to_string(root.join("seen.jsonl")).unwrap();
+    let texts: Vec<String> = seen.lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str::<Value>(l).unwrap()["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts, ["One.\nTw", "One.\nTwo.", "Three."]);
+    assert_eq!(report, "Three.");
 }
