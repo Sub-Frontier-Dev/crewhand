@@ -467,6 +467,7 @@ impl Agent {
 
     pub(crate) async fn run_turn(&mut self, input: Option<String>) -> Result<Report, Stop> {
         self.turn += 1;
+        self.cut.start_turn();
         self.session.turn_start(self.turn);
         self.compact_at_start().await;
         if let Some(text) = input {
