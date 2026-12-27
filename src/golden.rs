@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, Profile, Shared, Stop};
+use crate::agent::{Agent, Profile, Report, Shared, Stop};
 use crate::config::{Compaction, Config, ContinueAfterLimit, HookEvent, HookSpec, McpServer, Model, Role, ToolSpec};
 use crate::hooks::{Extension, FromConfig};
 use crate::session::{Session, read_text};
@@ -214,9 +214,10 @@ fn hermetic_home() {
     });
 }
 
-fn turn_result(result: Result<String, Stop>) -> Value {
+fn turn_result(result: Result<Report, Stop>) -> Value {
     match result {
-        Ok(text) => json!({"exit": 0, "report": text}),
+        Ok(report) if report.cut => json!({"exit": 0, "report": report.text, "report_cut": true}),
+        Ok(report) => json!({"exit": 0, "report": report.text}),
         Err(Stop::Malformed(text)) => json!({"exit": 1, "error": text}),
         Err(Stop::Failed(e)) => match e.downcast_ref::<crate::llm::Unserved>() {
             Some(server) => json!({"exit": 1, "error": format!("{e:#}"), "why": server.why, "server": server.server()}),
@@ -493,6 +494,17 @@ async fn golden_continue_after_limit() {
     check(Scenario {
         name: "continue_after_limit",
         lead: r#"[{"text": "part one", "finish": "length"}, {"text": "part two", "finish": "length"}, {"text": "part three", "finish": "length"}]"#,
+        setup: continue_on,
+        ..Scenario::default()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn golden_continue_report() {
+    check(Scenario {
+        name: "continue_report",
+        lead: r#"[{"text": "Status: done\n\n```sh\nmake one\nmake tw", "finish": "length"}, {"text": "make two\n```\n"}]"#,
         setup: continue_on,
         ..Scenario::default()
     })

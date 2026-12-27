@@ -66,7 +66,9 @@ pub struct Facts {
 
 /// An answer of the model.
 pub struct Answer<'a> {
+    /// The report that the turn would end with, or the text of an answer with calls.
     pub text: &'a str,
+    /// The length limit of the model cut the text, and its rest did not arrive.
     pub cut_at_limit: bool,
     /// The answer has tool calls, so the loop goes on anyway and a message is not used.
     pub has_calls: bool,
@@ -90,8 +92,10 @@ pub struct Run<'a> {
 /// How the turn of a run ended.
 pub struct Ended<'a> {
     pub status: Status,
-    /// The final answer, empty unless the turn completed.
+    /// The report, empty unless the turn completed.
     pub text: &'a str,
+    /// The length limit of the model cut the report, and its rest did not arrive.
+    pub cut_at_limit: bool,
     pub error: Option<&'a str>,
 }
 

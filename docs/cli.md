@@ -27,6 +27,10 @@ With `--output json` the result looks like this:
 
 `status` is `completed`, `malformed`, `failed`, `no_service`, `refused`, `timed_out` or `stopped`. A worker that cannot start its turn, for example with an unknown `--resume` id, gives `failed` and `session_id: null`. Only a wrong command line or config (exit status 2) gives no JSON. After any status but `completed`, the session stays, and `--resume` can continue it with a message such as "Go on.". `usage` counts the requests of the main agent in this turn.
 
+`report_cut` is `true` when the report is not whole: the length limit of the model cut it, and its rest did not arrive. The model gave an empty answer to the request for the rest, or the limit cut more answers in a row than `notes.continue_after_limit` allows. `report` then holds what came. The status stays `completed` and the exit status stays 0, so a caller that needs a whole report must read this field. It is there only when it is `true`. With `--output text`, a line on standard error says the same.
+
+If the limit cut the report and the model then wrote the rest, `report` holds the answers joined, and there is no `report_cut`. The join is plain: the whole lines of the cut answer, then the next answer. A line that the model wrote again stands there twice.
+
 With `no_service` and `refused`, `server` says what the model server did, so that a caller can act on the right endpoint. Otherwise it is `null`.
 
 ```json

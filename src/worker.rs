@@ -81,7 +81,16 @@ pub use crewhand_protocol::run::{Exit, Outcome, ReplaySummary, Status};
 
 /// The outcome of a worker that could not start its turn.
 pub fn not_started(error: &anyhow::Error) -> Outcome {
-    Outcome { status: Status::Failed, report: String::new(), error: Some(format!("{error:#}")), session_id: None, usage: Totals::default(), server: None, reasoning_replay: None }
+    Outcome {
+        status: Status::Failed,
+        report: String::new(),
+        report_cut: false,
+        error: Some(format!("{error:#}")),
+        session_id: None,
+        usage: Totals::default(),
+        server: None,
+        reasoning_replay: None,
+    }
 }
 
 /// The outcome of a worker that a signal stopped, with its session and tokens so far.
@@ -90,6 +99,7 @@ pub fn stopped(progress: &Progress) -> Outcome {
     Outcome {
         status: Status::Stopped,
         report: String::new(),
+        report_cut: false,
         error,
         session_id: progress.session(),
         usage: progress.usage(),
@@ -178,7 +188,7 @@ pub(crate) fn agent_for(shared: &Arc<Shared>, begin: Begin, sessions: &Path, cwd
 async fn timed_turn(agent: &mut Agent, limit: Option<u64>, input: Option<String>) -> Outcome {
     agent.run_start().await;
     let outcome = turn_outcome(agent, limit, input).await;
-    agent.run_end(&crate::hooks::Ended { status: outcome.status, text: &outcome.report, error: outcome.error.as_deref() }).await;
+    agent.run_end(&crate::hooks::Ended { status: outcome.status, text: &outcome.report, cut_at_limit: outcome.report_cut, error: outcome.error.as_deref() }).await;
     outcome
 }
 
@@ -190,6 +200,7 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
     let ended = |status, error| Outcome {
         status,
         report: String::new(),
+        report_cut: false,
         error,
         session_id: Some(agent.session.id.clone()),
         usage: agent.usage.clone(),
@@ -198,7 +209,7 @@ async fn turn_outcome(agent: &mut Agent, limit: Option<u64>, input: Option<Strin
     };
     match result {
         None => ended(Status::TimedOut, Some(format!("the turn reached its time limit of {} s", limit.unwrap_or_default()))),
-        Some(Ok(report)) => Outcome { report, ..ended(Status::Completed, None) },
+        Some(Ok(report)) => Outcome { report: report.text, report_cut: report.cut, ..ended(Status::Completed, None) },
         Some(Err(Stop::Malformed(why))) => ended(Status::Malformed, Some(why)),
         Some(Err(Stop::Failed(e))) => {
             let unserved = e.downcast_ref::<Unserved>();

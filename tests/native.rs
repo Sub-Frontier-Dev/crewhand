@@ -14,8 +14,8 @@ use testing::{Folder, Response, http, script, serve, stream, tool_calls, tool_te
 
 type Bodies = Arc<Mutex<Vec<Value>>>;
 
-/// A model server that answers each request with the next entry of `script`: tool calls or a
-/// text. It keeps each body.
+/// A model server that answers each request with the next entry of `script`: tool calls, or a
+/// text with its finish reason. It keeps each body.
 async fn model(script: Vec<Value>) -> (String, Bodies) {
     let bodies = Bodies::default();
     let seen = bodies.clone();
@@ -35,7 +35,7 @@ fn answer(entry: &Value, step: usize) -> String {
             let calls = calls.as_array().unwrap().iter().map(|c| (c[0].as_str().unwrap().to_string(), c[1].to_string()));
             (json!({"tool_calls": tool_calls(&format!("c{step}-"), calls)}), "tool_calls")
         }
-        None => (json!({"content": entry["text"]}), "stop"),
+        None => (json!({"content": entry["text"]}), entry["finish"].as_str().unwrap_or("stop")),
     };
     let usage = json!({"prompt_tokens": 100, "completion_tokens": 5});
     stream(&[json!({"choices": [{"index": 0, "delta": delta}]}), json!({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage})])
@@ -128,6 +128,35 @@ async fn a_worker_with_hooks_and_a_command_tool_gives_json() {
     assert!(tools.contains(&"ask_lead") && tools.contains(&"bash"), "{tools:?}");
     let system = bodies[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.contains("You are a tester.") && !system.contains("code index"), "the native rules name no tool of an orchestrator");
+}
+
+#[tokio::test]
+async fn the_outcome_and_the_hook_of_the_end_say_that_the_report_is_cut() {
+    let cut = json!({"text": "Status: done\n\nOne.\nTw", "finish": "length"});
+    for (rest, report, is_cut) in [("Two.", "Status: done\n\nOne.\nTwo.", None), ("", "Status: done\n\nOne.", Some(true))] {
+        let root = run_folder();
+        script(&root.join("keep"), "#!/bin/sh\ncat > \"$1\"\n");
+        let (url, _) = model(vec![cut.clone(), json!({"text": rest})]).await;
+        let config = format!(
+            "endpoint: {{base_url: '{url}/v1', idle_timeout_ms: 10000}}
+agent: {{model: m}}
+sandbox: {{runner: unsandboxed}}
+sessions: {{dir: '{root}/sessions'}}
+skills: {{project: [], global: []}}
+instructions: {{global: [], names: []}}
+notes: {{continue_after_limit: {{}}}}
+hooks:
+  - {{event: run_end, command: ['{root}/keep', '{root}/end.json']}}
+",
+            root = root.display()
+        );
+        let (outcome, stderr) = outcome(worker(&root, &config, "Write it.\n"), 0).await;
+        assert_eq!((&outcome["status"], &outcome["report"]), (&json!("completed"), &json!(report)));
+        assert_eq!(outcome.get("report_cut").and_then(Value::as_bool), is_cut, "{outcome}");
+        assert_eq!(stderr.contains("its end is missing"), is_cut.is_some(), "{stderr}");
+        let end: Value = serde_json::from_str(&std::fs::read_to_string(root.join("end.json")).unwrap()).unwrap();
+        assert_eq!((end["text"].as_str(), end.get("cut_at_limit").and_then(Value::as_bool)), (Some(report), is_cut), "{end}");
+    }
 }
 
 #[tokio::test]

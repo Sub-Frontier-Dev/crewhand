@@ -29,6 +29,7 @@ pub(crate) mod gate;
 mod helpers;
 mod prompt;
 
+pub(crate) use cut::Report;
 use dispatch::Output;
 use prompt::instructions;
 
@@ -443,9 +444,9 @@ impl Agent {
         self.tools.iter().map(|t| json!({"type": "function", "function": t})).collect()
     }
 
-    pub(crate) async fn run_turn(&mut self, input: Option<String>) -> Result<String, Stop> {
+    pub(crate) async fn run_turn(&mut self, input: Option<String>) -> Result<Report, Stop> {
         self.turn += 1;
-        self.cut.start_turn();
+        self.cut.start_anew();
         self.session.turn_start(self.turn);
         self.compact_at_start().await;
         if let Some(text) = input {
@@ -506,7 +507,7 @@ impl Agent {
         }
     }
 
-    async fn steps(&mut self) -> Result<String, Stop> {
+    async fn steps(&mut self) -> Result<Report, Stop> {
         // A lead that waited HELPER_WAIT for its helpers hears at once which ones still run.
         let mut skip_gate = false;
         loop {
@@ -524,30 +525,40 @@ impl Agent {
             let answer = wire::Answer::of(&reply, &sent);
             let seq = self.session.assistant(self.turn, self.step, &answer, &reply, replay.as_ref());
             self.history.push(Held { seq, message: Message::Assistant(answer) });
+            self.cut.count(reply.cut_at_limit());
             if reply.calls.is_empty() {
                 self.session.step_end(self.turn, self.step);
-                let report = self.cut.report(&reply.text);
+                let report = self.cut.report(&reply.text, reply.cut_at_limit());
+                // The request for the rest comes first: after another message, the model would not go on.
+                if reply.cut_at_limit()
+                    && let Some(text) = self.cut.go_on(&report, &self.shared.prompts)
+                {
+                    self.push_user(text, Source::User);
+                    continue;
+                }
                 match self.wait_for_helpers().await {
                     HelperWait::None if self.pending.is_empty() => {}
-                    HelperWait::None | HelperWait::Heard => continue,
+                    HelperWait::None | HelperWait::Heard => {
+                        self.cut.keep(report);
+                        continue;
+                    }
                     HelperWait::TimedOut => {
+                        self.cut.keep(report);
                         skip_gate = true;
                         continue;
                     }
                 }
                 // Only now is the answer the end of the turn, so only now do the hooks judge it.
-                if let Some(text) = self.after_answer(&reply, &report).await {
+                if let Some(text) = self.after_answer(&reply, &report.text, report.cut).await {
+                    self.cut.start_anew();
                     self.push_user(text, Source::User);
                     continue;
                 }
-                if reply.cut_at_limit() {
-                    eprintln!("crewhand: the report ends at the length limit of the model, so its end is missing.");
-                }
-                return Ok(report.trim().to_string());
+                return Ok(self.finished(report));
             }
-            // The hooks see an answer with calls too, as the end of a row of cut answers. None of
-            // them sends a message for it.
-            let _ = self.after_answer(&reply, &reply.text).await;
+            self.cut.start_anew();
+            // The hooks see an answer with calls too. None of them sends a message for it.
+            let _ = self.after_answer(&reply, &reply.text, reply.cut_at_limit()).await;
             self.run_calls(&reply.calls, parsed).await;
             if !self.images.is_empty() {
                 self.replay.interrupt();
@@ -712,13 +723,18 @@ impl Agent {
         self.hooks.run_end(&run, ended).await;
     }
 
-    /// The message after an answer that would end the turn with `report`, if the agent goes on. The
-    /// hooks hear of a cut answer too, but the request for its rest comes before their message.
-    async fn after_answer(&mut self, reply: &Reply, report: &str) -> Option<String> {
-        let rest = self.cut.go_on(report, reply.cut_at_limit(), !reply.calls.is_empty(), &self.shared.prompts);
-        let answer = Answer { text: report, cut_at_limit: reply.cut_at_limit(), has_calls: !reply.calls.is_empty(), cwd: &self.cwd, session_id: &self.session.id };
-        let message = self.hooks.after_answer(&answer).await;
-        rest.or(message)
+    fn finished(&self, mut report: Report) -> Report {
+        if report.cut {
+            eprintln!("crewhand: the length limit of the model cut the report of the session {}, so its end is missing.", self.session.id);
+        }
+        report.text = report.text.trim().to_string();
+        report
+    }
+
+    /// The message of a hook after an answer. `text` is the report that the turn would end with.
+    async fn after_answer(&mut self, reply: &Reply, text: &str, cut: bool) -> Option<String> {
+        let answer = Answer { text, cut_at_limit: cut, has_calls: !reply.calls.is_empty(), cwd: &self.cwd, session_id: &self.session.id };
+        self.hooks.after_answer(&answer).await
     }
 }
 

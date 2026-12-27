@@ -65,6 +65,8 @@ texts! {
     NoteContinueReport = "note-continue-report",
     /// `{name}`, `{report}`.
     HelperFinished = "helper-finished",
+    /// The report of a helper whose end is missing: `{name}`, `{report}`.
+    HelperCut = "helper-cut",
     /// `{name}`, `{error}`.
     HelperFailed = "helper-failed",
     /// `{minutes}`, `{names}`.

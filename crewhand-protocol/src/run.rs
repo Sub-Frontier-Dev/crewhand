@@ -122,9 +122,14 @@ pub struct Server {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub status: Status,
-    /// The final answer of the model, empty unless the turn completed.
+    /// The final answer of the model, empty unless the turn completed. If the length limit of the
+    /// model cut it and the model went on, this holds the answers joined.
     #[serde(default)]
     pub report: String,
+    /// The report is not whole: the length limit of the model cut it, and its rest did not arrive.
+    /// `report` then holds what came, and the status is still `completed`. Written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub report_cut: bool,
     #[serde(default)]
     pub error: Option<String>,
     /// The session of the turn. None if the worker could not start one.
@@ -192,6 +197,18 @@ mod tests {
         let newer = with.replace("\"not-counted\"", "\"half-counted\"");
         let read: Outcome = serde_json::from_str(&newer).unwrap();
         assert_eq!((read.status, read.reasoning_replay), (Status::Completed, None), "a verdict that this version does not know loses only itself");
+    }
+
+    #[test]
+    fn the_outcome_says_that_the_report_is_cut_only_when_it_is() {
+        let cut = r#"{"status":"completed","report":"half","report_cut":true,"error":null,"session_id":"s","usage":{"requests":1,"input_tokens":2,"cached_tokens":0,"output_tokens":3},"server":null}"#;
+        let outcome: Outcome = serde_json::from_str(cut).unwrap();
+        assert_eq!((outcome.status, outcome.report_cut), (Status::Completed, true));
+        assert_eq!(serde_json::to_string(&outcome).unwrap(), cut);
+        let whole = cut.replace(r#""report_cut":true,"#, "");
+        let read: Outcome = serde_json::from_str(&whole).unwrap();
+        assert!(!read.report_cut, "an outcome of an older crewhand, or of a whole report");
+        assert_eq!(serde_json::to_string(&read).unwrap(), whole);
     }
 
     #[test]

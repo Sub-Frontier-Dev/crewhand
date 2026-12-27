@@ -176,7 +176,13 @@ impl Hook for CommandHook {
     }
 
     fn run_end<'a>(&'a mut self, run: &'a Run<'a>, ended: &'a Ended<'a>) -> Pending<'a, ()> {
-        Box::pin(self.tell(Input { status: Some(ended.status), text: Some(ended.text), error: ended.error, ..base(HookEvent::RunEnd, run.session_id, run.cwd) }))
+        Box::pin(self.tell(Input {
+            status: Some(ended.status),
+            text: Some(ended.text),
+            cut_at_limit: ended.cut_at_limit.then_some(true),
+            error: ended.error,
+            ..base(HookEvent::RunEnd, run.session_id, run.cwd)
+        }))
     }
 }
 
@@ -309,7 +315,7 @@ mod tests {
         let run = Run { cwd: &dir, session_id: "s-9" };
         end.run_start(&run).await;
         assert!(!dir.join("end.in").exists() || std::fs::read_to_string(dir.join("end.in")).unwrap().is_empty(), "a hook of another event does not run");
-        end.run_end(&run, &Ended { status: crate::worker::Status::TimedOut, text: "", error: Some("the turn reached its time limit of 9 s") }).await;
+        end.run_end(&run, &Ended { status: crate::worker::Status::TimedOut, text: "", cut_at_limit: false, error: Some("the turn reached its time limit of 9 s") }).await;
         let seen: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("end.in")).unwrap()).unwrap();
         assert_eq!(seen, json!({"event": "run_end", "session_id": "s-9", "cwd": *dir, "status": "timed_out", "text": "", "error": "the turn reached its time limit of 9 s"}));
     }

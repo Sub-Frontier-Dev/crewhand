@@ -133,7 +133,10 @@ pub(super) fn helper_loop(
             };
             let prompts = &agent.shared.prompts;
             let notice = match result {
-                Ok(report) => prompts.fill(Text::HelperFinished, &[("name", &name), ("report", &report)]),
+                Ok(report) => {
+                    let text = if report.cut { Text::HelperCut } else { Text::HelperFinished };
+                    prompts.fill(text, &[("name", &name), ("report", &report.text)])
+                }
                 Err(Stop::Malformed(e)) => prompts.fill(Text::HelperFailed, &[("name", &name), ("error", &e)]),
                 Err(Stop::Failed(e)) => prompts.fill(Text::HelperFailed, &[("name", &name), ("error", &format!("{e:#}"))]),
             };

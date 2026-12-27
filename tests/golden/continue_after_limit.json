@@ -1174,7 +1174,8 @@
   "results": [
     {
       "exit": 0,
-      "report": "part three"
+      "report": "part three",
+      "report_cut": true
     }
   ],
   "sessions": [
