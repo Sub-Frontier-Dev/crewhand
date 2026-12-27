@@ -1,9 +1,9 @@
-//! The built-in notes, as hooks: the time note, the context note and the request to go on after
-//! an answer that stopped at the length limit. The config turns each one on (`notes`). Each keeps
-//! its own state for its agent.
+//! The built-in notes, as hooks: the time note and the context note. The config turns each one on
+//! (`notes`). Each keeps its own state for its agent. The request to go on after an answer that
+//! stopped at the length limit is in `agent/cut.rs`.
 
-use super::{Answer, Call, Compaction, Done, Facts, Hook, Pending};
-use crate::config::{ContinueAfterLimit, Notes};
+use super::{Call, Compaction, Done, Facts, Hook, Pending};
+use crate::config::Notes;
 use crate::prompts::{Prompts, Text};
 
 pub fn time_note(prompts: &Prompts, seconds: f64) -> String {
@@ -29,9 +29,6 @@ pub fn from_config(notes: &Notes, prompts: &Prompts) -> Vec<Box<dyn Hook>> {
     }
     if notes.context {
         hooks.push(Box::new(ContextNote { marks: 0, prompts: prompts.clone() }));
-    }
-    if let Some(limits) = notes.continue_after_limit {
-        hooks.push(Box::new(Continue { limits, in_row: 0, all: 0, text: prompts.get(Text::NoteContinue).to_string() }));
     }
     hooks
 }
@@ -76,37 +73,6 @@ impl Hook for ContextNote {
     }
 }
 
-/// Go on after the length limit: at most `row` times without a whole answer in between, and
-/// `times` times in one task.
-struct Continue {
-    limits: ContinueAfterLimit,
-    in_row: u32,
-    all: u32,
-    text: String,
-}
-
-impl Continue {
-    fn decide(&mut self, cut: bool, has_calls: bool) -> Option<String> {
-        if !cut {
-            self.in_row = 0;
-            return None;
-        }
-        if has_calls || self.in_row >= self.limits.row || self.all >= self.limits.times {
-            return None;
-        }
-        self.in_row += 1;
-        self.all += 1;
-        Some(self.text.clone())
-    }
-}
-
-impl Hook for Continue {
-    fn after_answer<'a>(&'a mut self, answer: &'a Answer<'a>) -> Pending<'a, Option<String>> {
-        let message = self.decide(answer.cut_at_limit, answer.has_calls);
-        Box::pin(async move { message })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,16 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn continue_after_limit_counts_in_a_row_and_in_all() {
-        let mut p = Continue { limits: ContinueAfterLimit { row: 2, times: 3 }, in_row: 0, all: 0, text: "go on".into() };
-        assert!(p.decide(true, false).is_some());
-        assert!(p.decide(true, true).is_none(), "a cut answer with calls");
-        assert!(p.decide(true, false).is_some());
-        assert!(p.decide(true, false).is_none(), "two in a row");
-        assert!(p.decide(false, false).is_none());
-        assert!(p.decide(true, false).is_some(), "a whole answer starts the row again");
-        assert!(p.decide(false, false).is_none());
-        assert!(p.decide(true, false).is_none(), "three in all");
+    fn no_note_is_on_without_its_setting() {
         assert!(from_config(&Notes::default(), &Prompts::default()).is_empty());
     }
 }
