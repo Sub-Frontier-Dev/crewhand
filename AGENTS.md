@@ -36,7 +36,7 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | The check of a config, the reading of its files, and what a setting needs from the environment | `src/config.rs`, as functions that take the types of the crate |
 | The native command line | `src/cli.rs`. The numbers of its exit statuses are `run::Exit` of `crewhand-protocol`. |
 | The start of one worker, its outcome, the signals | `src/worker.rs` |
-| The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs` and `prompt.rs` |
+| The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs`, `prompt.rs` and `cut.rs` (answers that the length limit cut) |
 | A point where other code can act on the loop | `src/hooks/mod.rs`. Command hooks and command tools in `hooks/command.rs`, the built-in notes in `hooks/notes.rs`. |
 | A built-in tool: name, access, schema | the table in `src/tools/kind.rs`. No other place matches a tool name. Its code goes into `src/tools`. |
 | The connection to the model server: the request, the stream, the retries | `src/llm.rs` |

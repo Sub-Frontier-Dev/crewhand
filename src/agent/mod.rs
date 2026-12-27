@@ -23,6 +23,7 @@ use crate::tools::kind::{Access, Builtin, Tool, fix_names};
 use crate::tools::{self, Skill, bash, mcp};
 use crate::wire::{self, Call, Message, Reply};
 
+mod cut;
 mod dispatch;
 pub(crate) mod gate;
 mod helpers;
@@ -133,6 +134,7 @@ pub(crate) struct Agent {
     malformed_row: u32,
     hooks: Hooks,
     repeats: repeat::Guard,
+    cut: cut::CutAnswers,
     /// The verdicts on whether the server counted the reasoning that went back.
     replay: replay::Watch,
     pub usage: Totals,
@@ -173,6 +175,34 @@ impl Profile {
     }
 }
 
+/// The schemas of the tools that an agent offers its model, sorted by name.
+fn offered_tools(shared: &Shared, hooks: &Hooks, helper: bool, model: &str, hidden: &[String]) -> Vec<Value> {
+    let s = &shared.config;
+    let mut list = tools::built_in(s.agent.write, s.agent.edit);
+    if s.model(model).images {
+        list.push(tools::read_image());
+    }
+    list.extend(hooks.tool_schemas());
+    if !helper && !s.helpers.roles.is_empty() {
+        let names: Vec<String> = s.helpers.roles.iter().map(|r| r.tool.clone()).collect();
+        let mut more = tools::helper_tools(&names);
+        if !s.helpers.control_tools {
+            more.retain(|t| matches!(Tool::parse(t["name"].as_str().unwrap_or("")), Some(Tool::StartHelper(_))));
+        }
+        list.extend(more);
+    }
+    let with_resources: Vec<String> = shared.mcp.iter().filter(|c| c.resources).map(|c| c.name.clone()).collect();
+    if !with_resources.is_empty() {
+        list.extend(tools::resource_tools(&with_resources));
+    }
+    for client in &shared.mcp {
+        list.extend(client.tools.iter().cloned());
+    }
+    list.retain(|t| !hidden.iter().any(|p| t["name"].as_str().unwrap_or("").starts_with(p.as_str())));
+    list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    list
+}
+
 impl Agent {
     pub(crate) fn new(shared: Arc<Shared>, profile: Profile, session: Session, history: Vec<Held>) -> Agent {
         let Profile { helper, choice, persona, hidden, skill_dirs } = profile;
@@ -180,28 +210,7 @@ impl Agent {
         let folders = tools::skill_folders(shared.git_root.as_deref().unwrap_or(&shared.cwd), &s.skills, &skill_dirs);
         let (notices_tx, notices) = mpsc::unbounded_channel();
         let hooks = Hooks::new(&shared.extensions, &AgentFacts { work: &shared.cwd, helper, tmp_mapped: shared.tmp.own.is_some() });
-        let mut list = tools::built_in(s.agent.write, s.agent.edit);
-        if s.model(&choice.model).images {
-            list.push(tools::read_image());
-        }
-        list.extend(hooks.tool_schemas());
-        if !helper && !s.helpers.roles.is_empty() {
-            let names: Vec<String> = s.helpers.roles.iter().map(|r| r.tool.clone()).collect();
-            let mut more = tools::helper_tools(&names);
-            if !s.helpers.control_tools {
-                more.retain(|t| matches!(Tool::parse(t["name"].as_str().unwrap_or("")), Some(Tool::StartHelper(_))));
-            }
-            list.extend(more);
-        }
-        let with_resources: Vec<String> = shared.mcp.iter().filter(|c| c.resources).map(|c| c.name.clone()).collect();
-        if !with_resources.is_empty() {
-            list.extend(tools::resource_tools(&with_resources));
-        }
-        for client in &shared.mcp {
-            list.extend(client.tools.iter().cloned());
-        }
-        list.retain(|t| !hidden.iter().any(|p| t["name"].as_str().unwrap_or("").starts_with(p.as_str())));
-        list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        let list = offered_tools(&shared, &hooks, helper, &choice.model, &hidden);
         Agent {
             skills: tools::skills(&folders),
             jobs: bash::Jobs::new(notices_tx.clone(), shared.output.clone(), s.secret_names()),
@@ -221,6 +230,7 @@ impl Agent {
             malformed_row: 0,
             hooks,
             repeats: repeat::Guard::default(),
+            cut: cut::CutAnswers::new(shared.config.notes.continue_after_limit),
             replay: replay::Watch::default(),
             usage: Totals::default(),
             progress: None,
@@ -699,7 +709,9 @@ impl Agent {
 
     async fn after_answer(&mut self, reply: &Reply) -> Option<String> {
         let answer = Answer { text: &reply.text, cut_at_limit: reply.cut_at_limit(), has_calls: !reply.calls.is_empty(), cwd: &self.cwd, session_id: &self.session.id };
-        self.hooks.after_answer(&answer).await
+        let message = self.hooks.after_answer(&answer).await;
+        let rest = self.cut.go_on(reply.cut_at_limit(), !reply.calls.is_empty(), &self.shared.prompts);
+        message.or(rest)
     }
 }
 
