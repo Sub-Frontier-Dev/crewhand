@@ -29,7 +29,7 @@ pub(crate) mod gate;
 mod helpers;
 mod prompt;
 
-pub(crate) use cut::Report;
+pub(crate) use cut::{Report, Rest};
 use dispatch::Output;
 use prompt::instructions;
 
@@ -302,6 +302,11 @@ impl Agent {
         crate::config::with_session(endpoint, id)
     }
 
+    /// The next answer brings the rest of a report that the last turn of the session asked for.
+    pub(crate) fn resume_rest(&mut self, rest: Rest) {
+        self.cut.resume(rest);
+    }
+
     /// A run goes on with the session of an earlier run, which can lie a long pause back. A helper
     /// never says this: its next message comes from its parent in the same run.
     pub(crate) fn goes_on(&mut self) {
@@ -350,10 +355,18 @@ impl Agent {
         }
     }
 
-    fn deliver(&mut self) {
+    fn hear(&mut self) {
         while let Ok(notice) = self.notices.try_recv() {
             self.pending.push(notice);
         }
+    }
+
+    /// While the rest of a report is due, the notices wait: the model would answer them in its place.
+    fn deliver(&mut self) {
+        if self.cut.awaits_rest() {
+            return;
+        }
+        self.hear();
         // A notice names folders as the commands see them, as the results of tools do.
         for notice in std::mem::take(&mut self.pending) {
             let text = self.shared.tmp.show(&notice);
@@ -454,7 +467,6 @@ impl Agent {
 
     pub(crate) async fn run_turn(&mut self, input: Option<String>) -> Result<Report, Stop> {
         self.turn += 1;
-        self.cut.start_anew();
         self.session.turn_start(self.turn);
         self.compact_at_start().await;
         if let Some(text) = input {
@@ -533,7 +545,6 @@ impl Agent {
             let answer = wire::Answer::of(&reply, &sent);
             let seq = self.session.assistant(self.turn, self.step, &answer, &reply, replay.as_ref());
             self.history.push(Held { seq, message: Message::Assistant(answer) });
-            self.cut.count(reply.cut_at_limit());
             if reply.calls.is_empty() {
                 self.session.step_end(self.turn, self.step);
                 match self.after_report(&reply).await {
@@ -550,6 +561,7 @@ impl Agent {
 
     /// An answer without calls ends the turn, unless a message for the model follows it.
     async fn after_report(&mut self, reply: &Reply) -> Next {
+        let was_due = self.cut.awaits_rest();
         let report = self.cut.report(&reply.text, reply.cut_at_limit());
         // The request for the rest comes first: after another message, the model would not go on.
         if reply.cut_at_limit()
@@ -558,20 +570,16 @@ impl Agent {
             self.push_user(text, Source::User);
             return Next::Step;
         }
+        if was_due {
+            self.hear();
+        }
         match self.wait_for_helpers().await {
             HelperWait::None if self.pending.is_empty() => {}
-            HelperWait::None | HelperWait::Heard => {
-                self.cut.keep(report);
-                return Next::Step;
-            }
-            HelperWait::TimedOut => {
-                self.cut.keep(report);
-                return Next::StepAtOnce;
-            }
+            HelperWait::None | HelperWait::Heard => return Next::Step,
+            HelperWait::TimedOut => return Next::StepAtOnce,
         }
         // Only now is the answer the end of the turn, so only now do the hooks judge it.
         if let Some(text) = self.after_answer(reply, &report.text, report.cut).await {
-            self.cut.start_anew();
             self.push_user(text, Source::User);
             return Next::Step;
         }
@@ -579,7 +587,9 @@ impl Agent {
     }
 
     async fn after_calls(&mut self, reply: &Reply, parsed: Parsed) {
-        self.cut.start_anew();
+        if let Some(text) = self.cut.tool_step(reply.cut_at_limit(), &self.shared.prompts) {
+            self.pending.push(text);
+        }
         // The hooks see an answer with calls too. None of them sends a message for it.
         let _ = self.after_answer(reply, &reply.text, reply.cut_at_limit()).await;
         self.run_calls(&reply.calls, parsed).await;

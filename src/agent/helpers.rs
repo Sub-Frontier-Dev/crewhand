@@ -86,6 +86,7 @@ impl Agent {
                 let mut agent = self.helper_agent(&record.tool, session, replay.history)?;
                 agent.set_last_prompt(replay.last_prompt, replay.sent_len);
                 agent.resume_replay(replay.reasoning_replay.as_ref(), replay.turns_to_not_counted);
+                agent.resume_rest(replay.rest);
                 let folder = record.cwd.as_ref().map(|folder| folder.to_string_lossy().into_owned()).or(replay.cwd);
                 if let Some(folder) = folder {
                     agent.set_cwd(&folder);

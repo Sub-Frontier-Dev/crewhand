@@ -160,6 +160,29 @@ hooks:
 }
 
 #[tokio::test]
+async fn a_time_limit_during_the_rest_of_a_report_leaves_it_to_a_resume() {
+    let root = run_folder();
+    let step = std::sync::atomic::AtomicUsize::new(0);
+    // The limit cuts the first answer, the second never comes, and the third is the rest.
+    let url = serve(move |_| match step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Response::Send(answer(&json!({"text": "Status: done\n\nOne.\nTw", "finish": "length"}), 0)),
+        1 => Response::Hold(String::new()),
+        _ => Response::Send(answer(&json!({"text": "Two."}), 2)),
+    })
+    .await;
+    let config = format!(
+        "endpoint: {{base_url: '{url}/v1'}}\nagent: {{model: m}}\nsessions: {{dir: '{}/sessions'}}\nlimits: {{turn_timeout_secs: 2}}\nnotes: {{continue_after_limit: {{}}}}\n",
+        root.display()
+    );
+    let (stopped, _) = outcome(worker(&root, &config, "Write it.\n"), 124).await;
+    assert_eq!((&stopped["status"], &stopped["report"], stopped.get("report_cut")), (&json!("timed_out"), &json!(""), None));
+    let mut again = worker(&root, &config, "Go on.\n");
+    again.args(["--resume", stopped["session_id"].as_str().unwrap()]);
+    let (whole, _) = outcome(again, 0).await;
+    assert_eq!((&whole["report"], whole.get("report_cut")), (&json!("Status: done\n\nOne.\nTwo."), None));
+}
+
+#[tokio::test]
 async fn the_hooks_of_a_run_hear_its_start_and_its_end_and_their_failures_only_warn() {
     let root = run_folder();
     script(&root.join("keep"), "#!/bin/sh\ncat > \"$1\"\n");

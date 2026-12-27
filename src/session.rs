@@ -14,7 +14,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::wire::{Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Reply, Usage};
+use crate::agent::Rest;
+use crate::wire::{self, Answer, Call, Lenient, Message, Reasoning, ReasoningForm, Reply, Usage};
 
 /// The types of the records. Their home is the protocol crate, which other programs use too.
 pub(crate) use crewhand_protocol::session as record;
@@ -309,6 +310,8 @@ pub(crate) struct Replay {
     /// The last verdict on the replay of reasoning, and how often the session turned to `not-counted`.
     pub reasoning_replay: Option<record::ReplayCheck>,
     pub turns_to_not_counted: u64,
+    /// What the last turn still waited for when it stopped.
+    pub rest: Rest,
 }
 
 /// The parts of an answer in the order of a record: the reasoning, the text, the calls.
@@ -365,7 +368,11 @@ impl Replay {
                     self.turns_to_not_counted += u64::from(check.turned && check.session == record::ReplayVerdict::NotCounted);
                     self.reasoning_replay = Some(check);
                 }
-                self.history.push(held(assistant_message(assistant.message.content, assistant.reasoning_field)));
+                let message = assistant_message(assistant.message.content, assistant.reasoning_field);
+                if let Message::Assistant(answer) = &message {
+                    self.take_rest(answer, wire::cut_at_limit(&assistant.finish_reason));
+                }
+                self.history.push(held(message));
             }
             Record::ToolResult(result) => match result.replaces {
                 // A pruned result takes the place of the full one. A number can stand twice in a
@@ -387,6 +394,10 @@ impl Replay {
                 self.last_prompt = 0;
                 self.sent_len = self.history.len();
             }
+            // A turn that completed gave its report, whole or not.
+            Record::TurnEnd { reason: record::Reason::Completed, .. } => {
+                self.rest.drop();
+            }
             Record::SystemMessage(_)
             | Record::TurnStart { .. }
             | Record::TurnEnd { .. }
@@ -399,6 +410,19 @@ impl Replay {
             | Record::CompactionStart(_)
             | Record::CompactionEnd(_)
             | Record::TodoWrite { .. } => {}
+        }
+    }
+
+    /// Follows the answers as the loop does. No record says that the rest was asked for. A cut
+    /// answer without calls that did not end its turn stands for it.
+    fn take_rest(&mut self, answer: &Answer, cut: bool) {
+        if !answer.calls.is_empty() {
+            self.rest.drop();
+            return;
+        }
+        let report = self.rest.report(&answer.text, cut);
+        if cut {
+            self.rest.expect(&report);
         }
     }
 
