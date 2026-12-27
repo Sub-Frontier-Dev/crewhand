@@ -78,7 +78,7 @@ Input:
 {"event": "after_answer", "session_id": "…", "cwd": "/work", "text": "Status: done …", "cut_at_limit": false}
 ```
 
-`text` is the report that the turn would end with. If the answer goes on after an answer that the length limit cut, `text` holds the lines of both. `cut_at_limit` is true if the answer stopped at the length limit of the model. If `continue_after_limit` is on, its message goes before that of a hook.
+`text` is the report that the turn would end with. If `continue_after_limit` is on and the length limit of the model cuts the report, crewhand first asks for the rest. The hook runs when no more rest comes, and `text` holds the answers joined. `cut_at_limit` is true if the limit cut the report and its rest did not arrive.
 
 Output: `{"continue": "MESSAGE"}`, or an empty output to accept the answer.
 
@@ -131,7 +131,7 @@ Input of `run_end`:
 {"event": "run_end", "session_id": "session-…", "cwd": "/work", "status": "completed", "text": "Status: done …"}
 ```
 
-`status` is one of `completed`, `malformed`, `failed`, `no_service`, `refused` and `timed_out`, as in the outcome of `crewhand run`. `text` is the final answer, empty unless the turn completed. A turn that did not complete also has `error`.
+`status` is one of `completed`, `malformed`, `failed`, `no_service`, `refused` and `timed_out`, as in the outcome of `crewhand run`. `text` is the report, empty unless the turn completed. `cut_at_limit` is there, as `true`, if the length limit of the model cut the report and its rest did not arrive. A turn that did not complete also has `error`.
 
 Output: nothing, or `{}`.
 

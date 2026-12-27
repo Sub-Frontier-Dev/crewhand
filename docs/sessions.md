@@ -34,6 +34,8 @@ The crate `crewhand-protocol` of this repository holds each record kind as a typ
 
 ## Token usage
 
+The report of a turn is the text of its last `assistant/message`. It spans several records when the length limit of the model cut an answer (finish reason `length`, no tool call) and crewhand asked for the rest. Then the report is the whole lines of each cut answer and the text of the answer after them. The outcome of `crewhand run` holds the report joined.
+
 The `usage` of an `assistant/message` and of a `compaction/summary` is `{"inputTokens", "outputTokens", "cacheReadTokens"}`. `inputTokens` does not hold the cached tokens. `outputTokens` is the whole answer, thinking included.
 
 `reasoningTokens` is the part of `outputTokens` that the model server counted as reasoning. It comes from `usage.completion_tokens_details.reasoning_tokens` of the answer. The field is there only when the server reported the count, and it is never more than `outputTokens`. A server that does not report it leaves the field out. A reader then has the `reasoning` part of the message, and can estimate the split from the length of its text. A session of an older crewhand has no such field either.

@@ -31,8 +31,8 @@ Options of crewhand run:
       --task FILE          Read the task from FILE, not from standard input.
   -                        Names standard input as the source of the task, as without it.
       --output text|json   text: the report on standard output (default).
-                           json: one JSON object with status, report, error, session_id, usage,
-                           server and reasoning_replay.
+                           json: one JSON object with status, report, report_cut, error,
+                           session_id, usage, server and reasoning_replay.
 
 Exit status: 0 completed, 1 failed, 2 wrong command line or config, 3 malformed tool calls,
 4 no answer of the model server in all tries, 5 a refusal of the model server for reasons of the
