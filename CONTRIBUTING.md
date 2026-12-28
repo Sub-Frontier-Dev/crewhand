@@ -52,6 +52,8 @@ A release is a tag `vX.Y.Z` on `main`. The workflow `.github/workflows/release.y
 
 The workflow refuses a tag that differs from the version in `Cargo.toml`. If you start the workflow by hand, without a tag, it builds everything and publishes nothing.
 
+A version before 1.0.0 becomes a prerelease on GitHub. A version with a suffix, such as `1.2.0-rc.1`, becomes one too.
+
 ## Changes written with AI
 
 Changes written with the help of an AI tool are welcome. A person must understand each line and must run the tests before you send the change. You are responsible for what you send.
