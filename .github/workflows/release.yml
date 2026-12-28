@@ -97,7 +97,11 @@ jobs:
           path: out
 
       - name: Publish the release
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes out/*.tar.gz out/*.tar.gz.sha256
+        # A version before 1.0.0 and a version with a suffix, such as 1.2.0-rc.1, is a prerelease.
+        run: |
+          set -- "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          case "$VERSION" in 0.* | *-*) set -- "$@" --prerelease ;; esac
+          gh release create "$@" out/*.tar.gz out/*.tar.gz.sha256
 
       - name: Push the container image
         run: |
