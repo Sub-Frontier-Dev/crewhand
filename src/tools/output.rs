@@ -2,6 +2,7 @@
 //! The digest holds the head, the lines that look like failures and the tail, and names the file.
 
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -60,7 +61,10 @@ impl Store {
     pub fn new(settings: &ToolOutput, tmp: &TmpView, prompts: Prompts) -> Store {
         let (folder, private) = match &tmp.own {
             Some(own) => (own.join(FOLDER), false),
-            None => (std::env::temp_dir().join(format!("{FOLDER}-{}", uuid::Uuid::new_v4().simple())), true),
+            None => {
+                let base = std::env::temp_dir();
+                (base.canonicalize().unwrap_or(base).join(format!("{FOLDER}-{}", uuid::Uuid::new_v4().simple())), true)
+            }
         };
         if private {
             crate::lock(&PRIVATE).push(folder.clone());
@@ -120,13 +124,25 @@ impl Store {
             anyhow::bail!("the program ends, and the folder of the kept outputs is gone");
         }
         std::fs::create_dir_all(&self.folder).with_context(|| format!("cannot make the folder {}", self.folder.display()))?;
+        // The folder can lie in the /tmp of the worker, where a command can put a link in its place
+        // or in the place of a file. So neither is opened through a link, and the file stays open
+        // for the read of its own text.
+        let folder = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&self.folder)
+            .with_context(|| format!("cannot open the folder {}", self.folder.display()))?;
+        // A link in the place of a folder above it leads elsewhere too.
+        if super::fs::real_of(&folder)? != self.folder {
+            anyhow::bail!("the folder {} is not at its place: a link is in the way", self.folder.display());
+        }
         loop {
             let number = self.count.fetch_add(1, Ordering::SeqCst) + 1;
-            let path = self.folder.join(format!("out-{number:04}.txt"));
-            match std::fs::File::create_new(&path) {
-                Ok(file) => return Ok((file, path)),
+            let name = format!("out-{number:04}.txt");
+            match super::fs::open_in(&folder, name.as_ref(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL) {
+                Ok(file) => return Ok((file, self.folder.join(name))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).with_context(|| format!("cannot write {}", path.display())),
+                Err(e) => return Err(e).with_context(|| format!("cannot write {}", self.folder.join(name).display())),
             }
         }
     }
@@ -349,6 +365,25 @@ mod tests {
         std::fs::write(own.join("crewhand-out"), "").unwrap();
         let lost = Store::new(&settings, &TmpView { own: Some(own.clone()), ..TmpView::default() }, Prompts::default());
         assert_eq!(lost.keep(few.clone()), few);
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_the_folder_or_of_a_file_leads_no_output_elsewhere() {
+        let (own, elsewhere) = (folder(), folder());
+        let long = "x\n".repeat(2000);
+        // A link where the folder should be.
+        std::os::unix::fs::symlink(&*elsewhere, own.join("crewhand-out")).unwrap();
+        let s = store(1024, Some(own.clone()));
+        assert!(s.create().is_err(), "the folder is a link");
+        assert!(s.keep(long.clone()).contains("is not kept"), "the output is not kept through the link");
+        assert_eq!(std::fs::read_dir(&*elsewhere).unwrap().count(), 0, "nothing was written where the link leads");
+        // A link where the next file should be: the store takes the next free name.
+        std::fs::remove_file(own.join("crewhand-out")).unwrap();
+        std::fs::create_dir(own.join("crewhand-out")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("planted.txt"), own.join("crewhand-out/out-0001.txt")).unwrap();
+        let (_, path) = s.create().unwrap();
+        assert_eq!(path, own.join("crewhand-out/out-0002.txt"));
+        assert!(!elsewhere.join("planted.txt").exists(), "no file was made where the link leads");
     }
 
     #[test]

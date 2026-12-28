@@ -90,7 +90,7 @@ impl Agent {
             }
             Tool::Builtin(Builtin::Glob) => blocking(move |a| fs::glob(&cwd, &view, &a), args).await,
             Tool::Builtin(Builtin::Grep) => blocking(move |a| crate::tools::grep::grep(&cwd, &view, &a), args).await,
-            Tool::Builtin(Builtin::Skill) => tools::load_skill(&self.skills, args["name"].as_str().unwrap_or("")).map_err(|e| anyhow!(e)),
+            Tool::Builtin(Builtin::Skill) => tools::load_skill(&self.skills, args["name"].as_str().unwrap_or(""), &view).map_err(|e| anyhow!(e)),
             Tool::Builtin(Builtin::JobOutput) => bash::job_output(&self.jobs, args).await,
             Tool::Builtin(Builtin::JobList) => Ok(bash::job_list(&self.jobs)),
             Tool::Builtin(Builtin::ListMcpResources) => self.resources(args, "resources/list", None).await,
@@ -167,8 +167,8 @@ impl Agent {
             Tool::Builtin(Builtin::JobKill) => bash::job_kill(&self.jobs, args),
             Tool::Builtin(Builtin::Write | Builtin::Edit) => {
                 let change = if tool.is(Builtin::Write) { fs::write } else { fs::edit };
-                let (writable, own) = (self.shared.writable, self.shared.tmp.own.clone());
-                blocking(move |a| change(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), writable, view: &view }, &a), args).await
+                let (writable, own, sandboxed) = (self.shared.writable, self.shared.tmp.own.clone(), self.shared.tmp.sandboxed);
+                blocking(move |a| change(&cwd, &fs::Places { work: &root, tmp: own.as_deref(), sandboxed, writable, view: &view }, &a), args).await
             }
             Tool::Builtin(Builtin::ReadImage) => {
                 let (text, url) = blocking(move |a| fs::read_image(&cwd, &view, &a), args).await?;

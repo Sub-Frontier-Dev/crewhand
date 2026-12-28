@@ -80,8 +80,8 @@ impl Tail {
             return self.since(0).0;
         }
         match &self.file {
-            Some(Ok((_, path))) => {
-                let mut bytes = std::fs::read(path).unwrap_or_default();
+            Some(Ok((file, path))) => {
+                let mut bytes = written_part(file, self.written);
                 let left_out = self.total - self.written;
                 // The rest after the file, as far as the memory holds it. Where bytes are missing
                 // between them, a line break keeps the lines on both sides apart.
@@ -294,6 +294,23 @@ fn read_output(mut reader: std::io::PipeReader, out: Arc<StdMutex<Tail>>, grown:
         let _ = eof.send(());
     })?;
     Ok(())
+}
+
+/// The first `most` bytes of an open file of a kept output: what its tail wrote to it. The file is
+/// not opened again by its path, because a command can put a link in its place.
+fn written_part(file: &std::fs::File, most: usize) -> Vec<u8> {
+    use std::os::unix::fs::FileExt;
+    let mut bytes = vec![0; most];
+    let mut at = 0;
+    while let Some(rest) = bytes.get_mut(at..).filter(|rest| !rest.is_empty()) {
+        match file.read_at(rest, at as u64) {
+            // A file that a command made shorter, or that cannot be read, gives what came so far.
+            Ok(0) | Err(_) => break,
+            Ok(read) => at += read,
+        }
+    }
+    bytes.truncate(at);
+    bytes
 }
 
 fn tail_chars(text: &str, most: usize) -> String {
@@ -547,6 +564,20 @@ mod tests {
         }
         assert!(!root.join("made").exists() && jobs.all().is_empty());
         assert_eq!(bash(&jobs, &sb, &json!({"command": "pwd", "workdir": "there"}), 5000).await.unwrap(), root.join("there").canonicalize().unwrap().display().to_string());
+    }
+
+    #[tokio::test]
+    async fn a_link_in_the_place_of_a_kept_output_does_not_reach_the_model() {
+        let (own, hidden) = (crate::testing::Folder::new(), crate::testing::Folder::new());
+        std::fs::write(hidden.join("secret.txt"), "the secret\n".repeat(400)).unwrap();
+        let settings = crate::config::ToolOutput { inline_bytes: 2048, ..Default::default() };
+        let store = Arc::new(Store::new(&settings, &crate::tools::tmp::TmpView { own: Some(own.to_path_buf()), ..Default::default() }, crate::prompts::Prompts::default()));
+        let (jobs, _rx) = new_jobs(store);
+        // The command prints a long output, and then puts a link to a hidden file in the place of the file that keeps it.
+        let swap = format!("seq 1 3000; ln -sf {} {}", hidden.join("secret.txt").display(), own.join("crewhand-out/out-0001.txt").display());
+        let shown = plain(&jobs, &swap, 5000).await;
+        assert!(shown.contains("=== the first 25 lines ===\n1\n2\n") && shown.ends_with("3000"), "{shown}");
+        assert!(!shown.contains("the secret"), "{shown}");
     }
 
     #[tokio::test]

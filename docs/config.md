@@ -179,7 +179,7 @@ See [isolation](isolation.md) for what the sandbox protects and what it does not
 | `tmp_dir` | none | A folder that the runner binds to `/tmp` for the commands. The file tools map `/tmp` to it, so that both see the same files. |
 | `var_tmp_dir` | none | The same for `/var/tmp`. |
 | `own_places` | none | Folders under `/tmp` or `/var/tmp` that the commands see at their own place. Full paths. |
-| `hidden` | none | Folders that the runner hides from the commands. The file tools hide them too. It needs a runner program that really hides them. Full paths. |
+| `hidden` | none | Folders that the runner hides from the commands. The file tools hide them too. It needs a runner program that really hides them. Full paths. Do not hide a folder inside a folder that the commands can write: a command can move the folder above it, and the hidden folder is then at a place that nothing hides. |
 | `shown` | none | Folders inside hidden ones that the sandbox shows. Full paths. |
 
 ## skills and instructions
@@ -193,11 +193,19 @@ See [isolation](isolation.md) for what the sandbox protects and what it does not
 
 A skill is a folder with a `SKILL.md` file. The file starts with YAML front matter that holds `name` and `description`. The model sees the list of skills and loads one with the tool `skill`.
 
+crewhand reads the skills and the instruction files itself, outside the sandbox of the commands. So these rules hold for them:
+
+- A skill or an instruction file of the project counts by its real place, as for the tool `read`. If a link leads to a folder of `sandbox.hidden`, crewhand does not read the file.
+- A file that `skills.global` or `instructions.global` names can lie in a hidden folder. A link on the way to it must then lie in a hidden folder too, or belong to root, such as a link of the system. A command of the worker can make neither.
+- crewhand reads no file of `/proc`, no pipe and no device. It reads at most the first 256 KB of a file, and it marks a longer file as cut. It looks at the first 1000 folders of a skill folder, by name.
+
+If crewhand does not read such a file, it says so on standard error.
+
 ## sessions
 
 | Field | Default | Meaning |
 |---|---|---|
-| `sessions.dir` | `$XDG_STATE_HOME/crewhand/sessions`, else `~/.local/state/crewhand/sessions` | The folder of the session files. See [sessions](sessions.md). |
+| `sessions.dir` | `$XDG_STATE_HOME/crewhand/sessions`, else `~/.local/state/crewhand/sessions` | The folder of the session files. See [sessions](sessions.md). Keep it outside the work folder, where a command can change the files. |
 | `sessions.labels` | none | Names with a text each, such as `role: reviewer`. They go into the head of the session file of the worker as they are, so that a reader of the file knows what the session is for. crewhand does not read them, and the sessions of helpers have none. |
 
 ## notes

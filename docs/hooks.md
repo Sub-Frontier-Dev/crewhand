@@ -5,7 +5,7 @@ A hook is a program that runs at one point of the loop of an agent. A command to
 ## Common rules
 
 - `command` is the program and its arguments. No shell runs it. Use `[sh, -c, '...']` if you need a shell. A relative program path such as `./policy.sh` starts in the folder where `crewhand run` starts.
-- The program starts in the work folder of the worker. It gets one JSON object on its standard input, and answers on its standard output.
+- The program starts in the work folder of the worker. It gets one JSON object on its standard input, and answers on its standard output. It runs outside the sandbox, and the commands of the worker can write the work folder. So keep the program and each script that it loads outside the work folder, and give their full paths.
 - It runs in a process group of its own. After `timeout_secs` the group gets SIGTERM, and SIGKILL 3 seconds later. The default is 30 for a hook and 600 for a tool. The least is 1.
 - It may print at most `tool_output.file_bytes` bytes on each of standard output and standard error. A program that prints more fails.
 - An answer is one JSON object. An empty output means "nothing to do". An answer with an unknown field counts as a broken answer.
