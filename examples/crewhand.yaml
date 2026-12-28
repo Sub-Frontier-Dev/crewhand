@@ -1,14 +1,14 @@
-# An example config of crewhand. Change base_url and the model name, then start a worker with:
+# An example configuration of crewhand. Change base_url and the model name, then start a worker with:
 #   echo "Add a test for parse_date." | crewhand run -c examples/crewhand.yaml
 # Only endpoint.base_url and agent.model are required. Every other setting is optional.
-# docs/config.md describes each field.
+# docs/config.md describes each setting.
 
 endpoint:
   # Any server with the OpenAI chat completions API: vLLM, llama.cpp, SGLang, Ollama (/v1),
   # LM Studio, OpenRouter, a cloud provider.
   base_url: http://127.0.0.1:8000/v1
   api_key_env: OPENAI_API_KEY   # the name of the environment variable that holds your key. Remove it for a local server.
-  idle_timeout_ms: 300000       # how long the server may send nothing before a try counts as failed
+  idle_timeout_ms: 300000       # how long the server can send nothing before a try counts as failed
   # parallel: 1                 # for a server that serves one request at a time: agents take turns
   retry: {max: 3, first_delay_ms: 1000, max_delay_ms: 30000, max_server_wait_ms: 300000}   # tries after a failure that can pass
   # extra_body: {top_k: 20}     # fields that go into each request as they are
@@ -16,13 +16,13 @@ endpoint:
   # wire: openai               # the family of the server: openai, mistral, deepseek, qwen or glm
   # session_header: [x-session-affinity, x-session-id]   # headers that carry the session id, for a router
   # session_body_fields: [prompt_cache_key]           # body fields that carry it, for a server that reads one
-  # session_scope: own           # own: each agent sends its own id. root: helpers send the id of the lead
+  # session_scope: own           # own: each agent sends its own id. root: helpers send the id of the main agent
   # record_headers: [x-request-id]   # headers of each answer that the session records with it
 
-# More model servers, with the fields of endpoint. A model names one in its field endpoint. One without parallel has no limit.
+# More model servers, with the settings of endpoint. A model names one in its setting endpoint. One without parallel has no limit.
 # endpoints: [{name: second, base_url: http://127.0.0.1:8001/v1, parallel: 1}]
 
-# What crewhand should know about a model. The id is the model name that your server knows.
+# What crewhand knows about a model. The id is the model name that your server knows.
 models:
   - id: coder
     context_window: 131072
@@ -44,11 +44,11 @@ agent:
     You are a coder. You change the code of this repository to do the task, and you
     test your change. Your final answer is a short report of what you changed.
 
-permission: workspace-write     # the agent may change files in the work folder. Use read-only to forbid it.
+permission: workspace-write     # the agent can change files in the work folder. Use read-only to forbid it.
 
 # The sandbox of the commands that the model runs. docs/isolation.md says what it does not protect.
 sandbox:
-  runner: auto                  # bwrap if it works, else no command runs
+  runner: auto                  # bwrap if it works. If it does not work, no command runs
   # To hide folders, use a runner program of your own. The file tools then hide them too:
   # runner: [/path/to/wrapper]
   # hidden: [/home/me]
@@ -67,7 +67,7 @@ notes:
   continue_after_limit: {row: 2, times: 8}
 
 tool_output:
-  inline_bytes: 8192            # longer output is kept in a file of /tmp, and the model gets a digest
+  inline_bytes: 8192            # crewhand keeps longer output in a file, and the model gets a digest
   read_bytes: 8192              # a read without limit gives this much of a long file, and says how to read on
   # read_call_bytes: 24576     # the most that one read of several files gives
   # note_repeated_reads: false  # give the text again for a read of lines that the conversation still holds

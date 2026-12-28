@@ -4,7 +4,7 @@ Thank you for your interest in crewhand. Bug reports, fixes and ideas are welcom
 
 ## Build and test
 
-You need Rust and git. `rust-toolchain.toml` names the Rust version, and rustup installs it on the first build. To run a worker by hand you also need `bwrap` (bubblewrap). See the [README](README.md).
+You need Rust and git. `rust-toolchain.toml` names the Rust version, and rustup installs it on the first build. To run a worker by hand, you also need `bwrap` (bubblewrap). See the [README](README.md).
 
 ```sh
 cargo build
@@ -20,7 +20,7 @@ A change of the dependencies must also pass `cargo deny check`, from [cargo-deny
 ## How the code is laid out
 
 - `src/cli.rs`: the command line.
-- `crewhand-protocol/src/config.rs`: every setting and its default. `src/config.rs`: the reading of a config and its checks.
+- `crewhand-protocol/src/config.rs`: every setting and its default. `src/config.rs`: the reading of a configuration and its checks.
 - `src/worker.rs` and `src/agent/`: the start of a worker and the loop of an agent.
 - `src/tools/`: the built-in tools, with one table of them in `kind.rs`.
 - `src/hooks/`: the points where other code can act on the loop.
@@ -31,7 +31,7 @@ A change of the dependencies must also pass `cargo deny check`, from [cargo-deny
 
 The repository is public, and so is each pull request, issue and comment, for good. Put no secret, no local path, no host name and no personal data into them, also not in a log that you paste.
 
-Fork the repository and open a pull request against `main`. CI runs on it without any secret, and no check is left out for a fork. For a first pull request, a maintainer may have to approve the run of CI.
+Fork the repository and open a pull request against `main`. CI runs on it without any secret, and it leaves out no check for a fork. For a first pull request, a maintainer may have to approve the run of CI.
 
 ## A good pull request
 
@@ -40,7 +40,7 @@ Fork the repository and open a pull request against `main`. CI runs on it withou
 - It keeps the tests green, and `cargo clippy --all-targets` shows no warning.
 - It updates the documents that it touches: the files in `docs/`, the [README](README.md) and [examples/crewhand.yaml](examples/crewhand.yaml).
 - It leaves the files in `tests/golden` as they are, unless it changes on purpose what a worker sends to a model or writes to a session file. The pull request then says so.
-- The core of crewhand knows no single orchestrator. A feature for one orchestrator becomes a general mechanism, such as a config field or a hook.
+- The core of crewhand knows no single orchestrator. A feature for one orchestrator becomes a general mechanism, such as a setting or a hook.
 - Comments say why the code does something. The code shows what it does.
 
 ## Releases
@@ -50,11 +50,11 @@ A release is a tag `vX.Y.Z` on `main`. The workflow `.github/workflows/release.y
 1. Set `version` in `Cargo.toml` to `X.Y.Z`, run `cargo build` so that `Cargo.lock` follows, and merge that change.
 2. Tag the merged commit with `vX.Y.Z` and push the tag.
 
-The workflow refuses a tag that differs from the version in `Cargo.toml`. A start of the workflow by hand, without a tag, builds everything and publishes nothing.
+The workflow refuses a tag that differs from the version in `Cargo.toml`. If you start the workflow by hand, without a tag, it builds everything and publishes nothing.
 
 ## Changes written with AI
 
-Changes written with the help of an AI tool are welcome. A person must understand each line, and must have run the tests. You are responsible for what you send.
+Changes written with the help of an AI tool are welcome. A person must understand each line and must run the tests before you send the change. You are responsible for what you send.
 
 Name no AI tool as an author or co-author. A commit or a pull request has no `Co-Authored-By` line for a tool, and no line such as "Generated with". This also holds if your tool adds such a line by default. The developer who submits a change is its author and is responsible for all of it.
 
@@ -62,4 +62,4 @@ Name no AI tool as an author or co-author. A commit or a pull request has no `Co
 
 ## License
 
-By contributing, you agree that your work is under the license of the project, the GNU Affero General Public License, version 3 only.
+When you contribute, you agree that your work is under the license of the project, the GNU Affero General Public License, version 3 only.
