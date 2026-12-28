@@ -1,7 +1,8 @@
 //! The file tools: `read`, `write`, `edit`, `glob` and `grep`. They run in the harness process,
 //! outside the sandbox of the commands. So they hold its rules themselves: `may_write` for the
 //! folders that they may change, and `View` for the folders that the sandbox hides, for each file
-//! that they open, also on a walk. This module owns both rules.
+//! that they open, also on a walk. This module owns both rules. `text_for_model` holds the view
+//! for the texts that crewhand reads by itself: the skills and the instruction files.
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,8 @@ const MOST_PATHS: usize = 200;
 const READ_CHARS: usize = 100_000;
 const FILE_BYTES: u64 = 32 << 20;
 const WALK_FILES: usize = 200_000;
+/// The most bytes of a skill or an instruction file. A longer one gives its start.
+const TEXT_BYTES: u64 = 256 << 10;
 
 pub(super) fn head_bytes(text: &str, most: usize) -> &str {
     text.get(..text.floor_char_boundary(most)).unwrap_or(text)
@@ -43,14 +46,31 @@ fn open_shown(view: &View, path: &Path) -> Result<std::fs::File> {
 }
 
 /// Opens a file or a folder without a look at the view. It opens without waiting, so that a FIFO
-/// does not block.
+/// does not block. It refuses a file of /proc: there the tools see the crewhand process with its
+/// keys, and not the processes of the commands.
 fn open_any(path: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
+        Ok(file) if in_proc(&file) => bail!("cannot read \"{}\": the file tools do not read /proc. Use a command.", path.display()),
         Ok(file) => Ok(file),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("cannot read \"{}\": not found", path.display()),
         Err(e) => bail!("cannot read \"{}\": {e}", path.display()),
     }
+}
+
+/// True if the open file lies in the file system of /proc, or if the kernel does not say where it lies.
+fn in_proc(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut place = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the descriptor of `file` is open, and `place` is memory of the size of a statfs,
+    // which fstatfs fills when it returns 0.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), place.as_mut_ptr()) } != 0 {
+        return true;
+    }
+    // SAFETY: fstatfs returned 0, so it filled `place`.
+    let place = unsafe { place.assume_init() };
+    // The two numbers have other types on other systems.
+    i128::from(place.f_type) == i128::from(libc::PROC_SUPER_MAGIC)
 }
 
 /// Refuses a place that a search names but cannot search. An empty result would say that nothing
@@ -70,9 +90,76 @@ pub(super) fn text_of(view: &View, path: &Path) -> Result<(String, bool)> {
     Ok((String::from_utf8_lossy(&bytes).into_owned(), longer))
 }
 
-fn real_of(file: &std::fs::File) -> Result<PathBuf> {
+/// Who names the place of a text that crewhand reads for the model by itself, such as a skill or
+/// an instruction file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    /// The project: a folder of the work folder or above it. A command can write there.
+    ByProject,
+    /// The configuration of the user.
+    ByUser,
+}
+
+/// The text of a file that crewhand reads for the model by itself, up to TEXT_BYTES, or None if
+/// the file is not there or crewhand does not read it. The file is opened first, and its real
+/// place decides, as for `read`: a command can put a link in the place of such a file. A hidden
+/// place counts only for a file that the user named, and only on a way that no command chose
+/// (`View::own_way`). So a folder that the sandbox hides can hold the skills and the rules of the
+/// user, and no command can lead crewhand to another file of it.
+pub fn text_for_model(view: &View, path: &Path, named: Named) -> Option<String> {
+    use std::io::Read;
+    let refused = |why: &str| eprintln!("crewhand: {} does not reach the model: {why}", path.display());
+    let file = match std::fs::symlink_metadata(path) {
+        // No file of this name is the usual case, and no fault.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        _ => open_any(path).map_err(|e| refused(&format!("{e:#}"))).ok()?,
+    };
+    let real = real_of(&file).map_err(|e| refused(&format!("{e:#}"))).ok()?;
+    let regular = file.metadata().is_ok_and(|meta| meta.is_file());
+    let shown = view.shows_real(&real);
+    let own_way = !shown && named == Named::ByUser && view.own_way(path).as_ref() == Some(&real);
+    if let Some(why) = no_text(regular, shown, own_way) {
+        refused(&format!("{why} ({})", real.display()));
+        return None;
+    }
+    let mut bytes = Vec::new();
+    (&file).take(TEXT_BYTES + 1).read_to_end(&mut bytes).map_err(|e| refused(&e.to_string())).ok()?;
+    let most = usize::try_from(TEXT_BYTES).unwrap_or(usize::MAX);
+    if bytes.len() <= most {
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    bytes.truncate(most);
+    // A character that the cut went through goes as a whole.
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    eprintln!("crewhand: {} is longer than {TEXT_BYTES} bytes, so the model gets only its start", path.display());
+    Some(format!("{}\n[cut here: this file is longer than {TEXT_BYTES} bytes, and only its start is read]\n", String::from_utf8_lossy(&bytes)))
+}
+
+/// Why a text does not reach the model, or None if it does: `regular` for a regular file, `shown`
+/// if the view shows its real place, `own_way` if the user named it and no command chose the way to it.
+fn no_text(regular: bool, shown: bool, own_way: bool) -> Option<&'static str> {
+    match (regular, shown || own_way) {
+        (false, _) => Some("it is no regular file"),
+        (true, false) => Some("the sandbox hides its real place"),
+        (true, true) => None,
+    }
+}
+
+/// The real place of an open file, as the kernel names it. A file that was reached through
+/// another view of the files, such as the root folder of a process in a container, gets a name
+/// that means another file here, or none. So the name must lead back to the open file.
+pub(super) fn real_of(file: &std::fs::File) -> Result<PathBuf> {
     use std::os::fd::AsRawFd;
-    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).context("cannot find the real place of an open file")
+    use std::os::unix::fs::MetadataExt;
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).context("cannot find the real place of an open file")?;
+    match (std::fs::metadata(&real), file.metadata()) {
+        (Ok(there), Ok(open)) if (there.dev(), there.ino()) == (open.dev(), open.ino()) => Ok(real),
+        _ => bail!("cannot find the real place of an open file: {} does not lead back to it", real.display()),
+    }
 }
 
 pub fn resolve(cwd: &Path, path: &str) -> PathBuf {
@@ -200,8 +287,8 @@ pub fn resolved(path: &Path) -> Option<PathBuf> {
     walk(path, |_| {})
 }
 
-/// The walk of `resolved`. It calls `link_in` with the real folder of each link that it follows.
-fn walk(path: &Path, mut link_in: impl FnMut(&Path)) -> Option<PathBuf> {
+/// The walk of `resolved`. It calls `followed` with the real place of each link that it follows.
+fn walk(path: &Path, mut followed: impl FnMut(&Path)) -> Option<PathBuf> {
     use std::collections::VecDeque;
     use std::path::Component;
     let mut parts: VecDeque<std::ffi::OsString> = path.components().filter(|c| *c != Component::RootDir).map(|c| c.as_os_str().to_os_string()).collect();
@@ -221,7 +308,7 @@ fn walk(path: &Path, mut link_in: impl FnMut(&Path)) -> Option<PathBuf> {
             Some(_) if links == MOST_LINKS => return None,
             Some(target) => {
                 links += 1;
-                link_in(&out);
+                followed(&next);
                 if target.is_absolute() {
                     out = PathBuf::from("/");
                 }
@@ -262,6 +349,24 @@ impl View {
         self.hidden.is_empty() || resolved(path).is_some_and(|real| self.shows_real(&real))
     }
 
+    /// The real place of `path`, if no command chose the way to it. A command can make a link only
+    /// in a folder that it sees. So a link in a hidden folder is one of the user, and a link of
+    /// root in another folder is one of the system, such as a home folder that lies behind a link.
+    /// A link of any other owner counts as one of a command: a container can make a link with a
+    /// user id that is neither that of this process nor root.
+    fn own_way(&self, path: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid takes no argument and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        let mut chosen = false;
+        let real = walk(path, |link| {
+            // A process of root makes its links as root too, and an unknown owner proves nothing.
+            let of_system = me != 0 && std::fs::symlink_metadata(link).is_ok_and(|meta| meta.uid() == 0);
+            chosen |= !of_system && link.parent().is_none_or(|folder| self.shows_real(folder));
+        })?;
+        (!chosen).then_some(real)
+    }
+
     /// True for a real place that no hidden folder holds, or that a shown folder holds deeper in
     /// it than any hidden one, such as the work folder in the hidden home folder. A hidden folder
     /// in a shown one stays hidden, and on a tie the place is hidden.
@@ -289,6 +394,9 @@ impl View {
 pub struct Places<'a> {
     pub work: &'a Path,
     pub tmp: Option<&'a Path>,
+    /// The commands run in a sandbox. Without an own /tmp of the worker, they then have a /tmp of
+    /// their own, and the /tmp of the computer is no place for the file tools.
+    pub sandboxed: bool,
     pub writable: bool,
     pub view: &'a View,
 }
@@ -311,6 +419,7 @@ fn may_write_real(real: &Path, path: &Path, places: &Places) -> Result<()> {
     let mut roots = vec![places.work.to_path_buf()];
     match places.tmp {
         Some(own) => roots.push(own.to_path_buf()),
+        None if places.sandboxed => {}
         None => {
             roots.push(PathBuf::from("/tmp"));
             if let Ok(tmp) = std::env::var("TMPDIR") {
@@ -321,7 +430,8 @@ fn may_write_real(real: &Path, path: &Path, places: &Places) -> Result<()> {
     if roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r)) {
         return Ok(());
     }
-    bail!("the sandbox does not allow a write to {}. Only the work folder {} and /tmp are writable.", path.display(), places.work.display())
+    let tmp = if roots.len() > 1 { " and /tmp are" } else { " is" };
+    bail!("the sandbox does not allow a write to {}. Only the work folder {}{tmp} writable.", path.display(), places.work.display())
 }
 
 /// Opens the file `path` to write it whole, created if it is new. The rule of `may_write` holds
@@ -337,6 +447,37 @@ fn open_to_write(path: &Path, places: &Places) -> Result<std::fs::File> {
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => bail!("cannot write {}: it is a link. Write the file that it names instead.", path.display()),
         Err(error) => Err(error).with_context(|| format!("cannot write {}", path.display())),
     }
+}
+
+/// Makes the folders of `folder` that are missing. The deepest folder that exists is opened first,
+/// and its real place decides. Each new folder is made in the open folder above it, and no step
+/// goes through a link. So a link that a command puts in the way makes no folder elsewhere.
+fn make_folders(folder: &Path, places: &Places) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let Some(real) = resolved(folder) else { bail!("cannot make the folder {}: it lies behind too many links", folder.display()) };
+    let mut missing = Vec::new();
+    let mut at = real.as_path();
+    while !at.exists() {
+        let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else { bail!("cannot make the folder {}", folder.display()) };
+        missing.push(name);
+        at = parent;
+    }
+    let Some(first) = missing.last() else { return Ok(()) };
+    let mut open = std::fs::File::open(at).with_context(|| format!("cannot open the folder {}", at.display()))?;
+    may_write_real(&real_of(&open)?.join(first), folder, places)?;
+    for name in missing.into_iter().rev() {
+        let c_name = std::ffi::CString::new(name.as_bytes()).context("a folder name with a zero byte")?;
+        // SAFETY: `open` is an open descriptor that lives past the call, and `c_name` is a C string
+        // with no zero byte inside. mkdirat returns 0 or -1.
+        let made = unsafe { libc::mkdirat(open.as_raw_fd(), c_name.as_ptr(), 0o777) };
+        let error = std::io::Error::last_os_error();
+        if made != 0 && error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(error).with_context(|| format!("cannot make the folder {}", folder.display()));
+        }
+        open = open_in(&open, name, libc::O_RDONLY | libc::O_DIRECTORY).with_context(|| format!("cannot make the folder {}: a link is in its way", folder.display()))?;
+    }
+    Ok(())
 }
 
 /// Opens the entry `name` of the open folder `folder` with `flags`, and never through a link at
@@ -363,7 +504,7 @@ pub fn write(cwd: &Path, places: &Places, args: &Value) -> Result<String> {
     let content = args["content"].as_str().context("write needs content")?;
     let existed = path.exists();
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        make_folders(parent, places)?;
     }
     std::io::Write::write_all(&mut open_to_write(&path, places)?, content.as_bytes()).with_context(|| format!("cannot write {}", path.display()))?;
     let what = if existed { "Updated file" } else { "Created file" };

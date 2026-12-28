@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{InstructionFiles, expand_home};
 use crate::prompts::{Prompts, Text};
+use crate::tools::fs::{Named, View, text_for_model};
 use crate::tools::kind::Tool;
 
 pub(super) fn rules(prompts: &Prompts, names: &[&str], start_tools: &[&str]) -> String {
@@ -25,9 +26,10 @@ pub(super) fn rules(prompts: &Prompts, names: &[&str], start_tools: &[&str]) -> 
 }
 
 /// The instruction files: the global ones of the config, then those of each folder from the root
-/// of the repository down to the work folder.
-pub(super) fn instructions(cwd: &Path, git_root: Option<&Path>, config: &InstructionFiles) -> String {
-    let mut files: Vec<PathBuf> = config.global.iter().map(|f| expand_home(f)).collect();
+/// of the repository down to the work folder. A file that `fs::text_for_model` does not read is
+/// left out.
+pub(super) fn instructions(cwd: &Path, git_root: Option<&Path>, config: &InstructionFiles, view: &View) -> String {
+    let mut files: Vec<(PathBuf, Named)> = config.global.iter().map(|f| (expand_home(f), Named::ByUser)).collect();
     let root = git_root.unwrap_or(cwd);
     let mut folders = vec![cwd.to_path_buf()];
     let mut at = cwd;
@@ -42,12 +44,12 @@ pub(super) fn instructions(cwd: &Path, git_root: Option<&Path>, config: &Instruc
     }
     folders.reverse();
     for folder in folders {
-        files.extend(config.names.iter().map(|n| folder.join(n)));
+        files.extend(config.names.iter().map(|n| (folder.join(n), Named::ByProject)));
     }
     let mut seen: Vec<String> = Vec::new();
     let mut out = String::new();
-    for file in files {
-        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+    for (file, named) in files {
+        let Some(text) = text_for_model(view, &file, named) else { continue };
         let text = text.trim().to_string();
         if text.is_empty() || seen.contains(&text) {
             continue;
@@ -107,5 +109,31 @@ impl super::Agent {
         let prompts = &self.shared.prompts;
         let lead = prompts.get(if again { Text::SkillCatalogLeadAgain } else { Text::SkillCatalogLead });
         Some(prompts.fill(Text::SkillCatalog, &[("lead", lead), ("skills", &list.join("\n"))]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instruction_file_that_a_command_planted_does_not_reach_the_model() {
+        let root = crate::testing::Folder::new();
+        let (work, user) = (root.join("home/work"), root.join("home/user"));
+        for folder in [&work, &user] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(root.join("home/secret.txt"), "the secret").unwrap();
+        std::fs::write(user.join("AGENTS.md"), "rules of the user").unwrap();
+        std::fs::write(work.join("AGENTS.md"), "rules of the project").unwrap();
+        std::os::unix::fs::symlink(root.join("home/secret.txt"), work.join("CLAUDE.md")).unwrap();
+        // A file that the configuration names in the work folder, which a command can replace.
+        std::os::unix::fs::symlink(root.join("home/secret.txt"), work.join("global.md")).unwrap();
+        let config = InstructionFiles { global: vec![user.join("AGENTS.md"), work.join("global.md")], names: vec!["AGENTS.md".into(), "CLAUDE.md".into()] };
+        let closed = instructions(&work, None, &config, &View::new(&[root.join("home")], std::slice::from_ref(&work)));
+        assert!(closed.contains("rules of the user") && closed.contains("rules of the project"), "{closed}");
+        assert!(!closed.contains("the secret"), "{closed}");
+        let open = instructions(&work, None, &config, &View::default());
+        assert_eq!(open.matches("the secret").count(), 1, "without a hidden folder each file counts, and the same text once: {open}");
     }
 }

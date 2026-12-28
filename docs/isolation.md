@@ -29,10 +29,13 @@ Only writes are limited. Do not run a worker with the built-in runner on a task 
 
 The tools `read`, `write`, `edit`, `glob` and `grep` do not run in the sandbox. They run inside the crewhand process and apply their own rules:
 
-- They can read any file that the user can read, except the folders in `sandbox.hidden`.
-- They write only in the work folder and in `/tmp`. They check the real place of the path after all links.
+- They can read any file that the user can read, except the folders in `sandbox.hidden`. They read no file of `/proc`, because there they see the crewhand process and not the processes of the commands.
+- They write only in the work folder and in the `/tmp` of the commands. They check the real place of the path after all links. If the commands run in the sandbox and `sandbox.tmp_dir` names no folder, the commands have a `/tmp` of their own, and the file tools write only in the work folder.
+- To list the files of a repository, `glob` and `grep` ask git. crewhand turns off each setting by which a repository makes git start a program or fetch.
 
-Hooks, command tools and MCP servers started by crewhand are normal programs of the user. The sandbox does not apply to them.
+The tool `skill`, the list of skills and the instruction files are read by crewhand too. The section [skills and instructions](config.md#skills-and-instructions) gives their rules.
+
+Hooks, command tools and MCP servers started by crewhand are normal programs of the user. The sandbox does not apply to them. They start in the work folder, where the commands of the worker can write. So name each of their programs and scripts by a full path outside the work folder, and use no program that loads code from its current folder. Start crewhand with a `PATH` that has no empty and no relative entry, because crewhand finds `git` and such programs through it.
 
 ## How to get more isolation
 

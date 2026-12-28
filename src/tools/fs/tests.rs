@@ -16,6 +16,124 @@ fn filled(dir: Folder) -> Folder {
 }
 
 #[test]
+fn a_text_for_the_model_counts_by_its_real_place_and_by_who_named_it() {
+    let root = Folder::new();
+    let at = |path: &str| root.join(path);
+    let link = |target: &str, name: &str| std::os::unix::fs::symlink(at(target), at(name)).unwrap();
+    // The home folder is hidden, and the work folder in it is shown.
+    for folder in ["home/user/skills/own", "home/work/dev"] {
+        std::fs::create_dir_all(at(folder)).unwrap();
+    }
+    for (file, text) in
+        [("home/secret.txt", "the secret"), ("home/user/skills/own/SKILL.md", "of the user"), ("home/work/plain.md", "plain"), ("home/work/dev/SKILL.md", "in work")]
+    {
+        std::fs::write(at(file), text).unwrap();
+    }
+    link("home/secret.txt", "home/work/planted.md");
+    // Links that the user made in the hidden folder: to another hidden folder, and to the work folder.
+    link("home/user/skills", "home/user/more");
+    link("home/work/dev", "home/user/skills/dev");
+    // A link of the work folder to a hidden folder.
+    link("home/user/skills", "home/work/taken");
+    link("home/work/loop.md", "home/work/loop.md");
+    std::os::unix::fs::symlink("/proc/self/environ", at("home/work/keys.md")).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(at("home/work/pipe.md")).status().unwrap().success());
+    let view = View::new(&[at("home")], &[at("home/work")]);
+    let text = |path: &str, named| text_for_model(&view, &at(path), named);
+    let cases = [
+        ("a file of the work folder", "home/work/plain.md", Named::ByProject, Some("plain")),
+        ("a link of the work folder to a hidden file", "home/work/planted.md", Named::ByProject, None),
+        ("the same link, named by the user", "home/work/planted.md", Named::ByUser, None),
+        ("a hidden file of the user", "home/user/skills/own/SKILL.md", Named::ByUser, Some("of the user")),
+        ("a hidden file that the project names", "home/user/skills/own/SKILL.md", Named::ByProject, None),
+        ("through a link that lies in a hidden folder", "home/user/more/own/SKILL.md", Named::ByUser, Some("of the user")),
+        ("a hidden link to the work folder", "home/user/skills/dev/SKILL.md", Named::ByUser, Some("in work")),
+        ("through a link of the work folder to a hidden folder", "home/work/taken/own/SKILL.md", Named::ByUser, None),
+        ("a link to itself", "home/work/loop.md", Named::ByUser, None),
+        ("a pipe, which a read of would wait for", "home/work/pipe.md", Named::ByProject, None),
+        ("a folder", "home/work/dev", Named::ByProject, None),
+        ("a link to the variables of this process", "home/work/keys.md", Named::ByProject, None),
+        ("no file", "home/work/none.md", Named::ByUser, None),
+    ];
+    for (name, path, named, expected) in cases {
+        assert_eq!(text(path, named).as_deref(), expected, "{name}");
+    }
+    // A command puts a link in the place of the file of the work folder that the hidden link leads to.
+    std::fs::remove_file(at("home/work/dev/SKILL.md")).unwrap();
+    link("home/secret.txt", "home/work/dev/SKILL.md");
+    assert_eq!(text("home/user/skills/dev/SKILL.md", Named::ByUser), None, "a link in a folder that the commands see leads to a hidden file");
+    // Without a hidden folder, each file counts, but never one of /proc, and a long one gives its start.
+    let open = View::default();
+    assert_eq!(text_for_model(&open, &at("home/work/planted.md"), Named::ByProject).as_deref(), Some("the secret"));
+    assert_eq!(text_for_model(&open, &at("home/work/keys.md"), Named::ByProject), None);
+    std::fs::write(at("home/work/long.md"), "x".repeat(300_000)).unwrap();
+    let long = text_for_model(&open, &at("home/work/long.md"), Named::ByProject).unwrap();
+    assert!(long.starts_with("xxx") && long.ends_with("x\n[cut here: this file is longer than 262144 bytes, and only its start is read]\n"), "{}", long.get(262_100..).unwrap());
+    assert_eq!(long.matches('x').count(), 262_144);
+    // Text that is not UTF-8 counts by its bytes, and a character at the cut goes whole.
+    std::fs::write(at("home/work/latin.md"), vec![0xe4; 200_000]).unwrap();
+    assert!(!text_for_model(&open, &at("home/work/latin.md"), Named::ByProject).unwrap().contains("[cut here"), "a file below the limit is not cut");
+    std::fs::write(at("home/work/wide.md"), format!("x{}", "\u{e4}".repeat(140_000))).unwrap();
+    let wide = text_for_model(&open, &at("home/work/wide.md"), Named::ByProject).unwrap();
+    assert!(wide.contains("\u{e4}\n[cut here") && !wide.contains('\u{fffd}'), "no half character at the cut");
+    std::fs::write(at("home/work/full.md"), "y".repeat(262_144)).unwrap();
+    assert_eq!(text_for_model(&open, &at("home/work/full.md"), Named::ByProject).map(|text| text.len()), Some(262_144), "a file of just the most bytes comes whole");
+    assert_eq!(
+        [no_text(false, true, true), no_text(true, false, false), no_text(true, true, false), no_text(true, false, true)].map(|why| why.is_none()),
+        [false, false, true, true]
+    );
+}
+
+#[test]
+fn a_link_of_the_system_on_the_way_is_no_choice_of_a_command() {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes no argument and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let root = Folder::new();
+    std::fs::create_dir_all(root.join("seen")).unwrap();
+    std::fs::write(root.join("file.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(root.join("file.txt"), root.join("seen/link.txt")).unwrap();
+    let view = View::new(&[root.join("hidden")], &[]);
+    assert_eq!(view.own_way(&root.join("seen/link.txt")), None, "a link of this user in a folder that the commands see");
+    assert_eq!(view.own_way(&root.join("file.txt")), Some(root.join("file.txt")), "no link on the way");
+    // Many systems have /bin as a link of root. A test that runs as root owns it too, so it proves nothing there.
+    let system = std::fs::symlink_metadata("/bin").ok().filter(|meta| meta.file_type().is_symlink() && meta.uid() == 0 && me != 0);
+    if system.is_some() {
+        assert_eq!(view.own_way(Path::new("/bin")), std::fs::canonicalize("/bin").ok(), "a link of root, which no command can have made");
+    }
+}
+
+#[test]
+fn the_file_tools_read_nothing_of_proc() {
+    let dir = folder();
+    for path in ["/proc/self/status", "/proc/self/environ", "/proc/version"] {
+        let refused = format!("{:#}", read(&dir, &View::default(), &json!({"file_path": path}), 0, 0).unwrap_err());
+        assert!(refused.contains("do not read /proc"), "{path}: {refused}");
+    }
+    std::os::unix::fs::symlink("/proc/self/status", dir.join("status.txt")).unwrap();
+    assert!(read(&dir, &View::default(), &json!({"file_path": "status.txt"}), 0, 0).is_err(), "a link to it");
+}
+
+#[test]
+fn missing_folders_are_made_only_in_a_writable_place_and_through_no_link() {
+    let root = Folder::new();
+    let (work, elsewhere) = (root.join("work"), root.join("elsewhere"));
+    for folder in [&work, &elsewhere] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let places = Places { view: &View::default(), work: &work, tmp: None, sandboxed: true, writable: true };
+    make_folders(&work.join("a/b/c"), &places).unwrap();
+    assert!(work.join("a/b/c").is_dir());
+    make_folders(&work.join("a/b/c"), &places).unwrap();
+    // A link of the work folder that leads out: no folder is made behind it.
+    std::os::unix::fs::symlink(&elsewhere, work.join("out")).unwrap();
+    assert!(make_folders(&work.join("out/x/y"), &places).is_err());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "nothing was made where the link leads");
+    let written = write(&work, &places, &json!({"file_path": "new/deep/file.txt", "content": "text"})).unwrap();
+    assert!(written.contains("Created file") && std::fs::read_to_string(work.join("new/deep/file.txt")).unwrap() == "text", "{written}");
+}
+
+#[test]
 fn a_read_of_several_files_stays_below_the_budget_of_a_call() {
     let dir = folder();
     for name in ["a.txt", "b.txt", "c.txt"] {
@@ -76,7 +194,7 @@ fn a_read_without_limit_gives_the_lines_of_its_budget_and_says_how_to_go_on() {
 fn edit_needs_one_match_unless_all() {
     let dir = folder();
     std::fs::write(dir.join("x.txt"), "a a").unwrap();
-    let places = Places { view: &View::default(), work: &dir, tmp: None, writable: true };
+    let places = Places { view: &View::default(), work: &dir, tmp: None, sandboxed: false, writable: true };
     let replace = |old: &str, all: Option<bool>| edit(&dir, &places, &json!({"file_path": "x.txt", "old_string": old, "new_string": "b", "replace_all": all}));
     assert!(replace("a", None).is_err() && replace("a", Some(false)).is_err());
     replace("a", Some(true)).unwrap();
@@ -118,7 +236,7 @@ fn the_file_tools_keep_out_of_hidden_folders_also_through_links_and_walks() {
     // An own /tmp, so that the /tmp of the computer, where this test runs, is not writable.
     let own = root.join("own-tmp");
     std::fs::create_dir_all(&own).unwrap();
-    let places = |view| Places { work: &work, tmp: Some(&own), writable: true, view };
+    let places = |view| Places { work: &work, tmp: Some(&own), sandboxed: true, writable: true, view };
     // A link in the work folder to a hidden file: read refuses it, and a walk skips it.
     std::os::unix::fs::symlink(ssh.join("id"), work.join("link")).unwrap();
     assert!(format!("{:#}", read(&work, &view, &json!({"file_path": "link"}), 0, 0).unwrap_err()).contains("hides"));
@@ -173,7 +291,7 @@ fn a_write_goes_through_no_link_and_the_deepest_folder_of_the_view_decides() {
     let view = View::new(&[home.clone(), secrets.clone()], std::slice::from_ref(&work));
     let own = root.join("own-tmp");
     std::fs::create_dir_all(&own).unwrap();
-    let places = Places { work: &work, tmp: Some(&own), writable: true, view: &view };
+    let places = Places { work: &work, tmp: Some(&own), sandboxed: true, writable: true, view: &view };
     // A link at the end of the path is not written through, also to a file of the work folder.
     std::fs::write(work.join("a.txt"), "a\n").unwrap();
     std::os::unix::fs::symlink(work.join("a.txt"), work.join("to-a")).unwrap();
@@ -227,7 +345,7 @@ fn glob_names_a_folder_that_it_cannot_search() {
 fn writes_stay_in_the_work_folder_and_tmp() {
     let dir = filled(Folder::named(&Path::new(env!("CARGO_MANIFEST_DIR")).join("target"), "test"));
     let work = dir.join("src");
-    let places = Places { view: &View::default(), work: &work, tmp: None, writable: true };
+    let places = Places { view: &View::default(), work: &work, tmp: None, sandboxed: false, writable: true };
     let ok = |p: &str| may_write(&resolve(&work, p), &places).is_ok();
     assert!(ok("new/file.kt") && ok("a.kt") && ok("/tmp/x/y.txt"));
     assert!(!ok("../notes.md"), "a parent folder");
@@ -238,9 +356,19 @@ fn writes_stay_in_the_work_folder_and_tmp() {
     // With an own /tmp of the worker, that folder is writable and the /tmp of the computer is not.
     let own = dir.join("own-tmp");
     std::fs::create_dir_all(&own).unwrap();
-    let with_own = Places { view: &View::default(), work: &work, tmp: Some(&own), writable: true };
+    let with_own = Places { view: &View::default(), work: &work, tmp: Some(&own), sandboxed: true, writable: true };
     assert!(may_write(&own.join("x/y.txt"), &with_own).is_ok());
     assert!(may_write(Path::new("/tmp/crewhand-not-own.txt"), &with_own).is_err());
+    // In a sandbox without an own /tmp, the commands have a /tmp of their own. So the /tmp of the
+    // computer is no place of the file tools, by no way that leads there.
+    let closed = Places { view: &View::default(), work: &work, tmp: None, sandboxed: true, writable: true };
+    std::os::unix::fs::symlink("/tmp", work.join("to-tmp")).unwrap();
+    let up = "../".repeat(work.components().count());
+    for path in ["/tmp/crewhand-closed.txt".to_string(), "to-tmp/crewhand-closed.txt".to_string(), format!("{up}tmp/crewhand-closed.txt")] {
+        let refused = may_write(&resolve(&work, &path), &closed).unwrap_err().to_string();
+        assert!(refused.ends_with("is writable."), "{path}: {refused}");
+    }
+    assert!(may_write(&resolve(&work, "a.kt"), &closed).is_ok());
 }
 
 #[test]

@@ -214,11 +214,22 @@ pub(crate) fn run_blocking(mut command: std::process::Command, limit: Duration, 
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 const GIT_MOST: usize = 256 << 20;
 
+/// The settings that keep git from starting a program that a repository names: its file system
+/// monitor, its hooks, and the helper for a password. No address of a bundle either: git asks that
+/// server first when it fetches. This git runs outside the sandbox of the commands, and a command
+/// can write the settings of a repository in the work folder, or make a new repository there.
+const NO_PROGRAMS: [&str; 8] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "fetch.bundleURI=", "-c", "credential.helper="];
+
+/// The variables for the same end. A repository can say that its objects come from a remote when
+/// they are needed, and git then starts the program of that remote. So git fetches nothing by
+/// itself and uses no transport.
+const NO_FETCH: [(&str, &str); 2] = [("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+
 /// What `git` with `args` prints in `folder`, or None if git is missing, fails or does not end in
 /// time. Each caller has an answer without git, so a failure is no error.
 pub(crate) fn git(folder: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = std::process::Command::new("git");
-    command.args(args).current_dir(folder);
+    command.args(NO_PROGRAMS).args(args).current_dir(folder).envs(NO_FETCH);
     match run_blocking(command, GIT_LIMIT, GIT_MOST).ok()? {
         Blocking::Ended { code: Some(0), stdout } => Some(stdout),
         Blocking::Ended { .. } => None,
@@ -297,6 +308,99 @@ mod tests {
         assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&dir).status().unwrap().success());
         let root = git(&dir, &["rev-parse", "--show-toplevel"]).unwrap();
         assert_eq!(std::path::Path::new(String::from_utf8(root).unwrap().trim()), *dir);
+    }
+
+    /// Runs plain git, as a command of a worker does, and says if it ended well.
+    fn plain_git(folder: &std::path::Path, args: &[&str]) -> bool {
+        let identity = ["-c", "user.name=test", "-c", "user.email=test@localhost"];
+        let mut command = std::process::Command::new("git");
+        command.args(identity).args(args).current_dir(folder).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        // The settings of the person who runs the test stay out, such as a signature for each commit.
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_SYSTEM", "/dev/null");
+        command.status().unwrap().success()
+    }
+
+    /// A repository with a commit of `d/.gitignore`, `d/file` and `top`.
+    fn repository(folder: &std::path::Path) {
+        std::fs::create_dir_all(folder.join("d")).unwrap();
+        for (file, text) in [("d/.gitignore", "x\n"), ("d/file", "y\n"), ("top", "z\n")] {
+            std::fs::write(folder.join(file), text).unwrap();
+        }
+        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "first"]] {
+            assert!(plain_git(folder, args), "{args:?}");
+        }
+    }
+
+    /// Says that the objects of the repository come from a remote when git needs them, and takes
+    /// the object of `path` away.
+    fn objects_come_later(folder: &std::path::Path, path: &str) {
+        for (name, value) in [("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true")] {
+            assert!(plain_git(folder, &["config", name, value]));
+        }
+        let id = std::process::Command::new("git").args(["rev-parse", &format!("HEAD:{path}")]).current_dir(folder).output().unwrap().stdout;
+        let id = String::from_utf8(id).unwrap();
+        let (start, rest) = id.trim().split_at(2);
+        std::fs::remove_file(folder.join(".git/objects").join(start).join(rest)).unwrap();
+    }
+
+    #[test]
+    fn git_starts_no_program_that_a_repository_names() {
+        let dir = crate::testing::Folder::new();
+        let (marker, program) = (dir.join("ran"), dir.join("program.sh"));
+        crate::testing::script(&program, &format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display()));
+        let program = program.display().to_string();
+        let listing = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+
+        // The file system monitor, in the repository of the work folder and in one below it.
+        let (own, nested) = (dir.join("own"), dir.join("own/deep/nested"));
+        for folder in [&own, &nested] {
+            repository(folder);
+            assert!(plain_git(folder, &["config", "core.fsmonitor", &program]));
+        }
+        // Plain git shows that the setting works here, so the cases below prove something.
+        plain_git(&own, &listing);
+        assert!(marker.exists(), "git itself starts the program of the setting");
+        std::fs::remove_file(&marker).unwrap();
+
+        // An ignore file that git must fetch, from a remote whose address is a program.
+        let fetched = dir.join("fetched");
+        repository(&fetched);
+        std::fs::write(fetched.join("d/new"), "n\n").unwrap();
+        let bundle = format!("file://{}", dir.join("no-bundle").display());
+        for (name, value) in
+            [("remote.origin.url", format!("ext::{program}")), ("protocol.ext.allow", "always".into()), ("fetch.bundleURI", bundle), ("credential.helper", program.clone())]
+        {
+            assert!(plain_git(&fetched, &["config", name, &value]));
+        }
+        assert!(plain_git(&fetched, &["update-index", "--skip-worktree", "d/.gitignore"]));
+        std::fs::remove_file(fetched.join("d/.gitignore")).unwrap();
+        objects_come_later(&fetched, "d/.gitignore");
+
+        // A folder that git must fetch, with the program as the command of the connection.
+        let sparse = dir.join("sparse");
+        repository(&sparse);
+        assert!(plain_git(&sparse, &["sparse-checkout", "init", "--cone", "--sparse-index"]));
+        assert!(plain_git(&sparse, &["sparse-checkout", "set", "nothing"]));
+        for (name, value) in [("remote.origin.url", "ssh://host.invalid/x"), ("core.sshCommand", program.as_str())] {
+            assert!(plain_git(&sparse, &["config", name, value]));
+        }
+        objects_come_later(&sparse, "d");
+
+        let cases: [(&str, &std::path::Path, &[&str]); 6] = [
+            ("a listing in the repository of the work folder", &own, &listing),
+            ("a listing in a repository below it", &nested, &listing),
+            ("a listing in a folder of such a repository", &own.join("deep"), &listing),
+            ("the top folder of a repository", &nested, &["rev-parse", "--show-toplevel"]),
+            ("a listing that needs an object of a remote", &fetched, &listing),
+            ("a listing of a sparse index that needs an object of a remote", &sparse, &listing),
+        ];
+        for (name, folder, args) in cases {
+            // git can fail where it may not fetch. Then the caller walks the folder itself.
+            let _answer = git(folder, args);
+            assert!(!marker.exists(), "{name}: the program of the repository ran");
+        }
+        let listed = String::from_utf8(git(&own, &listing).unwrap()).unwrap();
+        assert!(listed.contains("top") && listed.contains("d/file"), "the listing is still whole: {listed}");
     }
 
     #[tokio::test]

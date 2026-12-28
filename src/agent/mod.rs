@@ -221,7 +221,7 @@ impl Agent {
         let hooks = Hooks::new(&shared.extensions, &AgentFacts { work: &shared.cwd, helper, tmp_mapped: shared.tmp.own.is_some() });
         let list = offered_tools(&shared, &hooks, helper, &choice.model, &hidden);
         Agent {
-            skills: tools::skills(&folders),
+            skills: tools::skills(&folders, &shared.view),
             jobs: bash::Jobs::new(notices_tx.clone(), shared.output.clone(), s.secret_names()),
             notices_tx,
             notices,
@@ -343,7 +343,7 @@ impl Agent {
         let system = self.system_prompt();
         self.session.system_message(&system);
         self.push_user(task, Source::User);
-        let rules = instructions(&self.cwd, self.shared.git_root.as_deref(), &self.shared.config.instructions);
+        let rules = instructions(&self.cwd, self.shared.git_root.as_deref(), &self.shared.config.instructions, &self.shared.view);
         if !rules.is_empty() {
             let text = self.shared.prompts.fill(Text::Instructions, &[("files", &rules)]);
             self.push_user(text, Source::Instructions);

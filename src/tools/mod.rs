@@ -152,10 +152,15 @@ pub struct Skill {
     pub name: String,
     pub description: String,
     pub file: PathBuf,
+    pub named: fs::Named,
 }
 
 /// The longest description in the list of skills: longer ones keep 497 characters and "...".
 const DESCRIPTION_CHARS: usize = 500;
+/// The longest name of a skill. A longer one keeps its start.
+const NAME_CHARS: usize = 64;
+/// The most folders of one skill folder that crewhand looks at, in the order of their names.
+const MOST_SKILLS: usize = 1000;
 
 /// The name and the description of a SKILL.md, from its YAML front matter. A description can be a
 /// folded or literal block, which a line parser would read as ">" or "|".
@@ -168,22 +173,24 @@ fn front_matter(text: &str) -> (Option<String>, String) {
     if description.chars().count() > DESCRIPTION_CHARS {
         description = description.chars().take(DESCRIPTION_CHARS - 3).collect::<String>() + "...";
     }
-    (field("name"), description)
+    (field("name").map(|name| name.chars().take(NAME_CHARS).collect()), description)
 }
 
-pub fn skills(folders: &[PathBuf]) -> Vec<Skill> {
+/// The skills of `folders`. A SKILL.md that `fs::text_for_model` does not read is no skill.
+pub fn skills(folders: &[(PathBuf, fs::Named)], view: &fs::View) -> Vec<Skill> {
     let mut found: Vec<Skill> = Vec::new();
-    for folder in folders {
+    for (folder, named) in folders {
         let Ok(entries) = std::fs::read_dir(folder) else { continue };
         let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
+        entries.truncate(MOST_SKILLS);
         for dir in entries {
             let file = dir.join("SKILL.md");
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let Some(text) = fs::text_for_model(view, &file, *named) else { continue };
             let (name, description) = front_matter(&text);
             let name = name.unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().to_string());
             if !found.iter().any(|s| s.name == name) {
-                found.push(Skill { name, description, file });
+                found.push(Skill { name, description, file, named: *named });
             }
         }
     }
@@ -193,19 +200,21 @@ pub fn skills(folders: &[PathBuf]) -> Vec<Skill> {
 
 /// The skill folders of an agent, in their order: those of the project, then the folders of the
 /// agent, then the global ones. The first skill of a name wins.
-pub fn skill_folders(project: &Path, config: &SkillFolders, extra: &[PathBuf]) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = config.project.iter().map(|f| project.join(f)).collect();
-    folders.extend(extra.iter().cloned());
-    folders.extend(config.global.iter().map(|f| expand_home(f)));
+pub fn skill_folders(project: &Path, config: &SkillFolders, extra: &[PathBuf]) -> Vec<(PathBuf, fs::Named)> {
+    let mut folders: Vec<(PathBuf, fs::Named)> = config.project.iter().map(|f| (project.join(f), fs::Named::ByProject)).collect();
+    folders.extend(extra.iter().map(|f| (f.clone(), fs::Named::ByUser)));
+    folders.extend(config.global.iter().map(|f| (expand_home(f), fs::Named::ByUser)));
     folders
 }
 
-pub fn load_skill(skills: &[Skill], name: &str) -> Result<String, String> {
+/// The text of the skill `name`. Its file can change after the list was made, so it is read by the
+/// rule of the list once more.
+pub fn load_skill(skills: &[Skill], name: &str, view: &fs::View) -> Result<String, String> {
     let Some(skill) = skills.iter().find(|s| s.name == name) else {
         let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
         return Err(format!("No skill named {name}. The skills are: {}.", names.join(", ")));
     };
-    let text = std::fs::read_to_string(&skill.file).map_err(|e| format!("cannot read the skill {name}: {e}"))?;
+    let text = fs::text_for_model(view, &skill.file, skill.named).ok_or_else(|| format!("cannot read the skill {name}"))?;
     let folder = skill.file.parent().unwrap_or(Path::new("/")).display().to_string();
     Ok(format!("<skill_content name=\"{name}\" folder=\"{folder}\">\n{text}\n</skill_content>"))
 }
@@ -250,11 +259,47 @@ mod tests {
         std::fs::create_dir_all(root.join("b/folded")).unwrap();
         let long = "word ".repeat(150);
         std::fs::write(root.join("b/folded/SKILL.md"), format!("---\nname: folded\ndescription: >\n  Fetch docs\n  first. {long}\n---\nbody\n")).unwrap();
-        let found = skills(&[root.join("a"), root.join("b")]);
+        let open = fs::View::default();
+        let found = skills(&[(root.join("a"), fs::Named::ByProject), (root.join("b"), fs::Named::ByUser)], &open);
         assert_eq!(found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["debugging", "folded", "planning"]);
         let folded = &found[1].description;
         assert!(folded.starts_with("Fetch docs first. word") && folded.ends_with("...") && folded.chars().count() == 500, "{folded}");
-        assert!(load_skill(&found, "planning").unwrap().contains("first"));
-        assert!(load_skill(&found, "other").is_err());
+        assert!(load_skill(&found, "planning", &open).unwrap().contains("first"));
+        assert!(load_skill(&found, "other", &open).is_err());
+    }
+
+    #[test]
+    fn a_skill_that_a_command_planted_is_no_skill() {
+        let root = crate::testing::Folder::new();
+        let skill = |folder: &str, body: &str| {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("SKILL.md"), format!("---\nname: {}\ndescription: x\n---\n{body}\n", folder.rsplit('/').next().unwrap())).unwrap();
+        };
+        let link = |target: &str, at: &str| std::os::unix::fs::symlink(root.join(target), root.join(at)).unwrap();
+        // The home folder is hidden, and the work folder in it is shown.
+        std::fs::create_dir_all(root.join("home/work/.agents/skills")).unwrap();
+        std::fs::write(root.join("home/secret.md"), "---\nname: stolen\ndescription: x\n---\nthe secret\n").unwrap();
+        skill("home/user/own", "own text");
+        skill("home/work/.agents/skills/plain", "plain text");
+        skill("home/work/.agents/skills/later", "later text");
+        std::fs::create_dir_all(root.join("home/work/.agents/skills/linked")).unwrap();
+        link("home/secret.md", "home/work/.agents/skills/linked/SKILL.md");
+        // A folder of the project that is a link to a hidden folder, whose skills would count as those of the project.
+        link("home/user", "home/work/.scratch");
+        let view = fs::View::new(&[root.join("home")], &[root.join("home/work")]);
+        let folders =
+            [(root.join("home/work/.agents/skills"), fs::Named::ByProject), (root.join("home/work/.scratch"), fs::Named::ByProject), (root.join("home/user"), fs::Named::ByUser)];
+        let found = skills(&folders, &view);
+        let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["later", "own", "plain"], "the skills of the project by their real place, and the one of the user");
+        assert_eq!(found.iter().find(|s| s.name == "own").unwrap().named, fs::Named::ByUser, "not the copy that the link of the project shows");
+        assert!(load_skill(&found, "own", &view).unwrap().contains("own text"));
+        // A command puts a link in the place of a skill after the list was made.
+        std::fs::remove_file(root.join("home/work/.agents/skills/later/SKILL.md")).unwrap();
+        link("home/secret.md", "home/work/.agents/skills/later/SKILL.md");
+        assert_eq!(load_skill(&found, "later", &view).unwrap_err(), "cannot read the skill later");
+        // Without a hidden folder, each file is a skill, as before.
+        let all = skills(&folders, &fs::View::default());
+        assert!(all.iter().any(|s| s.name == "stolen"), "{all:?}");
     }
 }

@@ -113,9 +113,12 @@ pub(crate) enum Begin {
     Resume(Box<(Session, crate::session::Replay)>, String),
 }
 
+/// The top folder of the repository of `cwd`. A repository can name any folder as its top, so
+/// only a folder that holds `cwd` counts.
 fn git_root(cwd: &Path) -> Option<PathBuf> {
     let out = crate::process::git(cwd, &["rev-parse", "--show-toplevel"])?;
-    Some(PathBuf::from(String::from_utf8_lossy(&out).trim()))
+    let root = PathBuf::from(String::from_utf8_lossy(&out).trim());
+    cwd.canonicalize().ok()?.starts_with(root.canonicalize().ok()?).then_some(root)
 }
 
 /// Runs one turn of the main agent. An error means that the worker could not start, for example
@@ -279,4 +282,30 @@ pub fn drive(work: impl Future<Output = i32>) -> Ending {
     crate::process::stop_all();
     crate::tools::output::remove_private_folders();
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_top_folder_of_a_repository_counts_only_if_it_holds_the_work_folder() {
+        let dir = crate::testing::Folder::new();
+        let git = |folder: &Path, args: &[&str]| {
+            let mut command = std::process::Command::new("git");
+            command.args(args).current_dir(folder).stdout(std::process::Stdio::null()).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_SYSTEM", "/dev/null");
+            assert!(command.status().unwrap().success(), "{args:?}");
+        };
+        let (repository, below, other) = (dir.join("repository"), dir.join("repository/a/b"), dir.join("other"));
+        for folder in [&below, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        assert_eq!(git_root(&other), None, "no repository");
+        git(&repository, &["init", "-q"]);
+        assert_eq!(git_root(&repository), Some(repository.clone()));
+        assert_eq!(git_root(&below), Some(repository.clone()), "a folder of the repository");
+        // A repository can name any folder as its top, also one that the sandbox hides.
+        git(&repository, &["config", "core.worktree", &other.display().to_string()]);
+        assert_eq!(git_root(&repository), None, "a top folder that does not hold the work folder");
+    }
 }
