@@ -6,9 +6,9 @@ If a file `AGENTS.local.md` exists in this folder, read it first. It is not part
 
 crewhand is a small headless worker harness. A worker is one agent that does one task: it asks a model over the OpenAI chat completions API, runs the tools that the model calls, and gives its report. Any program can start workers: a script, a CI job or an orchestrator. crewhand knows no orchestrator in its core.
 
-One orchestrator, `scratchcrew` of the repository `scratchcrew`, starts each worker with `crewhand run` and a native config that it writes. Its rules run as programs of that config: a `before_tool` hook, an `after_tool` hook and command tools.
+One orchestrator, `scratchcrew` of the repository `scratchcrew`, starts each worker with `crewhand run` and a native configuration that it writes. Its rules run as programs of that configuration: a `before_tool` hook, an `after_tool` hook and command tools.
 
-Read `docs/architecture.md` before you change the loop, the hooks or the config.
+Read `docs/architecture.md` before you change the loop, the hooks or the configuration.
 
 The goal of every change is a mechanism that prevents a class of failures. A patch for the one case that a run showed is not the goal.
 
@@ -21,7 +21,7 @@ Read the skill before the work that it names. The skills are in `.agents/skills`
 | write or review Rust | `.agents/skills/rust/SKILL.md`, then `PROJECT.md` beside it |
 | fix a bug from a test, a review or a run | `.agents/skills/fixing-bugs/SKILL.md` |
 | add or change a built-in tool | `.agents/skills/adding-a-tool/SKILL.md` |
-| add a hook event, a config field or a text for the model | `.agents/skills/extending-the-harness/SKILL.md` |
+| add a hook event, a setting or a text for the model | `.agents/skills/extending-the-harness/SKILL.md` |
 | see a golden transcript fail, or change one on purpose | `.agents/skills/golden-transcripts/SKILL.md` |
 
 The file `.agents/skills/rust/SKILL.md` is the same, byte for byte, in the repositories crewhand and scratchcrew. A change of it goes into both repositories in the same form. What holds for this repository alone goes into `.agents/skills/rust/PROJECT.md`.
@@ -33,27 +33,27 @@ Each kind of logic has one home. Put it there. A smaller change in another place
 | Logic | Home |
 |---|---|
 | A setting and its default | `crewhand-protocol/src/config.rs`. A setting is a typed field with a named default. `docs/config.md` describes it. |
-| The check of a config, the reading of its files, and what a setting needs from the environment | `src/config.rs`, as functions that take the types of the crate |
+| The check of a configuration, the reading of its files, and what a setting needs from the environment | `src/config.rs`, as functions that take the types of the crate |
 | The native command line | `src/cli.rs`. The numbers of its exit statuses are `run::Exit` of `crewhand-protocol`. |
 | The start of one worker, its outcome, the signals | `src/worker.rs` |
-| The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs`, `prompt.rs` and `cut.rs` (answers that the length limit cut) |
+| The loop of an agent: requests, tool calls, turns | `src/agent/mod.rs`, with `dispatch.rs` (one arm per tool kind), `helpers.rs`, `prompt.rs`, `cut.rs` (answers that the length limit cut) and `gate.rs` (the order of the agents at an endpoint) |
 | A point where other code can act on the loop | `src/hooks/mod.rs`. Command hooks and command tools in `hooks/command.rs`, the built-in notes in `hooks/notes.rs`. |
 | A built-in tool: name, access, schema | the table in `src/tools/kind.rs`. No other place matches a tool name. Its code goes into `src/tools`. |
 | The connection to the model server: the request, the stream, the retries | `src/llm.rs` |
 | What a request body and an answer hold for each family of servers, and the generic form of a message | `src/wire`: the generic form in `mod.rs`, one file for each family |
 | The session file: the writer, the replay | `src/session.rs`. `docs/sessions.md` describes the format. |
-| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses, the input and the answers of hooks and command tools, the settings of a config file | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
+| Data that another program reads or writes, as types: the records of a session file and their words, the outcome of `crewhand run` and its exit statuses, the input and the answers of hooks and command tools, the settings of a configuration file | the crate `crewhand-protocol`. It holds types and serde forms and no logic. A change of a type there is a change for each program that uses the crate. |
 | Text that a model reads | a file in `prompts/`, named in `src/prompts.rs`. The description of a tool lives with its schema, and a short tool result or error next to the code that gives it. |
 
 ### Neutral core
 
 - The code names no orchestrator: no `scratchcrew` and no `SCRATCHCREW_*`.
-- A feature that an orchestrator needs is built as a generic mechanism: a config field, a hook event, a command tool, an extension. The orchestrator writes it into the config. Never add a branch for one orchestrator.
+- A feature that an orchestrator needs is built as a generic mechanism: a setting, a hook event, a command tool, an extension. The orchestrator writes it into the configuration. Never add a branch for one orchestrator.
 - Knowledge of a language, a framework or a build tool lives only in data that names it.
 
 ### What scratchcrew relies on
 
-- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from a config of their own, `base_config` in `src/golden.rs`, which has the form of the config that an orchestrator writes. They stay byte for byte. A change in one is a change for scratchcrew. `.agents/skills/golden-transcripts/SKILL.md` says when that is allowed.
+- The golden transcripts in `tests/golden` show what a worker sends and records: each request body, each session record and each result. They start from a configuration of their own, `base_config` in `src/golden.rs`, which has the form of the configuration that an orchestrator writes. They stay byte for byte. A change in one is a change for scratchcrew. `.agents/skills/golden-transcripts/SKILL.md` says when that is allowed.
 - scratchcrew writes the fields of `docs/config.md` and reads the session files of `docs/sessions.md`. Do not rename or drop a field or a record kind that it uses without a change in scratchcrew.
 - The end-to-end proof is the test scripts of scratchcrew, with crewhand as the harness of its workers. `.agents/skills/golden-transcripts/SKILL.md` gives the commands.
 
