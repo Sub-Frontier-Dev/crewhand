@@ -197,6 +197,11 @@ const MOST_LINKS: usize = 40;
 /// yet, which a write would create at its target. The part that does not exist stays as written.
 /// None after MOST_LINKS links, so that a check that needs the place fails closed.
 pub fn resolved(path: &Path) -> Option<PathBuf> {
+    walk(path, |_| {})
+}
+
+/// The walk of `resolved`. It calls `link_in` with the real folder of each link that it follows.
+fn walk(path: &Path, mut link_in: impl FnMut(&Path)) -> Option<PathBuf> {
     use std::collections::VecDeque;
     use std::path::Component;
     let mut parts: VecDeque<std::ffi::OsString> = path.components().filter(|c| *c != Component::RootDir).map(|c| c.as_os_str().to_os_string()).collect();
@@ -216,6 +221,7 @@ pub fn resolved(path: &Path) -> Option<PathBuf> {
             Some(_) if links == MOST_LINKS => return None,
             Some(target) => {
                 links += 1;
+                link_in(&out);
                 if target.is_absolute() {
                     out = PathBuf::from("/");
                 }
@@ -323,23 +329,28 @@ fn may_write_real(real: &Path, path: &Path, places: &Places) -> Result<()> {
 /// without a link at its end. So a link that a command changes between the check and the open
 /// cannot lead the write elsewhere.
 fn open_to_write(path: &Path, places: &Places) -> Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::ffi::OsStrExt;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { bail!("cannot write {}: no file name", path.display()) };
     let folder = std::fs::File::open(parent).with_context(|| format!("cannot open the folder of {}", path.display()))?;
     may_write_real(&real_of(&folder)?.join(name), path, places)?;
-    let name = std::ffi::CString::new(name.as_bytes()).context("a file name with a zero byte")?;
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    match open_in(&folder, name, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC) {
+        Ok(file) => Ok(file),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => bail!("cannot write {}: it is a link. Write the file that it names instead.", path.display()),
+        Err(error) => Err(error).with_context(|| format!("cannot write {}", path.display())),
+    }
+}
+
+/// Opens the entry `name` of the open folder `folder` with `flags`, and never through a link at
+/// that name. A new file gets the usual rights.
+pub(super) fn open_in(folder: &std::fs::File, name: &std::ffi::OsStr, flags: libc::c_int) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(|zero| std::io::Error::new(std::io::ErrorKind::InvalidInput, zero))?;
     // SAFETY: `folder` is an open descriptor that lives past the call, and `name` is a C string with
-    // no zero byte inside. The mode argument is passed because of O_CREAT. openat returns a new
+    // no zero byte inside. The mode argument is passed for the case of O_CREAT. openat returns a new
     // descriptor or -1.
-    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, 0o666) };
+    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o666) };
     if fd < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ELOOP) {
-            bail!("cannot write {}: it is a link. Write the file that it names instead.", path.display());
-        }
-        return Err(error).with_context(|| format!("cannot write {}", path.display()));
+        return Err(std::io::Error::last_os_error());
     }
     // SAFETY: `fd` is not negative, was just returned by openat and is owned by no other object, so
     // the `File` may close it.
@@ -492,324 +503,4 @@ pub fn read_image(cwd: &Path, view: &View, args: &Value) -> Result<(String, Stri
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testing::Folder;
-    use crate::tools::grep::grep;
-    use serde_json::json;
-
-    fn folder() -> Folder {
-        filled(Folder::new())
-    }
-
-    fn filled(dir: Folder) -> Folder {
-        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
-        std::fs::write(dir.join("src/a.kt"), "class A\nfun a() = 1\n").unwrap();
-        std::fs::write(dir.join("src/deep/b.kt"), "class B\n").unwrap();
-        std::fs::write(dir.join("notes.md"), "one\ntwo\nthree\n").unwrap();
-        dir
-    }
-
-    #[test]
-    fn a_read_of_several_files_stays_below_the_budget_of_a_call() {
-        let dir = folder();
-        for name in ["a.txt", "b.txt", "c.txt"] {
-            std::fs::write(dir.join(name), "0123456789\n".repeat(100)).unwrap();
-        }
-        let all = read(&dir, &View::default(), &json!({"paths": ["a.txt", "b.txt", "c.txt"]}), 0, 0).unwrap();
-        assert!(all.contains("c.txt</path>") && !all.contains("[cut:"), "without a budget the call gives all files");
-        let cut = read(&dir, &View::default(), &json!({"paths": ["a.txt", "b.txt", "c.txt"]}), 0, 2000).unwrap();
-        assert!(cut.chars().count() < 2200 && cut.contains("[cut: the answer reached 2000 characters") && cut.ends_with("and these files in another call: c.txt]"), "{cut}");
-        let one = read(&dir, &View::default(), &json!({"file_path": "a.txt"}), 0, 500).unwrap();
-        assert!(!one.contains("[cut:"), "the budget of a call is for several files");
-    }
-
-    #[test]
-    fn read_shows_numbered_lines_and_where_to_go_on() {
-        let dir = folder();
-        let out = read(&dir, &View::default(), &json!({"file_path": "notes.md", "offset": 2, "limit": 1}), 0, 0).unwrap();
-        assert!(out.contains("<content>\n2: two\n(lines 2-2 of 3. Read on with offset=3)\n</content>"), "{out}");
-        let many = read(&dir, &View::default(), &json!({"paths": ["notes.md", "src/a.kt", "missing.txt"]}), 0, 0).unwrap();
-        assert!(many.contains("3: three\n(end of file, 3 lines)") && many.contains("2: fun a() = 1"), "{many}");
-        assert!(many.contains("<error>cannot read") && many.contains("not found"), "a missing file among others");
-        assert!(read(&dir, &View::default(), &json!({"file_path": "missing.txt"}), 0, 0).is_err());
-        let fifo = dir.join("fifo");
-        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-        let refused = read(&dir, &View::default(), &json!({"file_path": "fifo"}), 0, 0).unwrap_err().to_string();
-        assert!(refused.contains("not a regular file"), "a FIFO would block the read: {refused}");
-        assert!(read(&dir, &View::default(), &json!({"file_path": "/dev/zero"}), 0, 0).unwrap_err().to_string().contains("not a regular file"));
-    }
-
-    #[test]
-    fn a_read_without_limit_gives_the_lines_of_its_budget_and_says_how_to_go_on() {
-        let dir = folder();
-        let long: String = (1..=500).map(|n| format!("line number {n}\n")).collect();
-        std::fs::write(dir.join("long.txt"), &long).unwrap();
-        let read_with = |args: Value, budget| read(&dir, &View::default(), &args, budget, 0).unwrap();
-        // The budget counts the numbered lines that the model gets, and a line is never split.
-        let part = read_with(json!({"file_path": "long.txt"}), 200);
-        let shown = part.lines().filter(|l| l.contains(": line number")).count();
-        assert!((10..=15).contains(&shown) && part.contains(&format!("{shown}: line number {shown}\n")), "{part}");
-        assert!(part.contains(&format!("(lines 1-{shown} of 500: a read without limit gives 200 bytes")) && part.contains(&format!("read on with offset={}", shown + 1)), "{part}");
-        assert!(part.contains("Set whole only when you need every line"), "{part}");
-        let on = read_with(json!({"file_path": "long.txt", "offset": 400}), 200);
-        assert!(on.contains("400: line number 400") && on.contains("(lines 400-"), "{on}");
-        let limited = read_with(json!({"file_path": "long.txt", "limit": 300}), 200);
-        assert!(limited.contains("300: line number 300") && limited.contains("(lines 1-300 of 500. Read on with offset=301)"), "{limited}");
-        for whole in [read_with(json!({"file_path": "long.txt", "whole": true}), 200), read_with(json!({"file_path": "long.txt"}), 0)] {
-            assert!(whole.contains("500: line number 500\n(end of file, 500 lines)"), "{whole}");
-        }
-        let many = read_with(json!({"paths": ["long.txt", "notes.md"]}), 200);
-        assert!(many.contains("of 500: a read without limit") && many.contains("3: three\n(end of file, 3 lines)"), "{many}");
-        // A first line longer than the budget still comes, so a read always moves on.
-        std::fs::write(dir.join("wide.txt"), format!("{}\nshort\n", "x".repeat(500))).unwrap();
-        let wide = read_with(json!({"file_path": "wide.txt"}), 200);
-        assert!(wide.contains("1: xxx") && wide.contains("(lines 1-1 of 2"), "{wide}");
-    }
-
-    #[test]
-    fn edit_needs_one_match_unless_all() {
-        let dir = folder();
-        std::fs::write(dir.join("x.txt"), "a a").unwrap();
-        let places = Places { view: &View::default(), work: &dir, tmp: None, writable: true };
-        let replace = |old: &str, all: Option<bool>| edit(&dir, &places, &json!({"file_path": "x.txt", "old_string": old, "new_string": "b", "replace_all": all}));
-        assert!(replace("a", None).is_err() && replace("a", Some(false)).is_err());
-        replace("a", Some(true)).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("x.txt")).unwrap(), "b b");
-        assert!(replace("zzz", None).is_err());
-    }
-
-    #[test]
-    fn the_view_of_a_sandbox_shows_the_folders_that_its_commands_see_as_tmp() {
-        let root = folder();
-        let home = root.join("home");
-        let (room, other) = (home.join(".cache/rooms/w-1"), home.join(".cache/rooms/w-2"));
-        for place in [room.join("tmp/crewhand-out"), room.join("var-tmp"), other.join("tmp"), home.join(".ssh")] {
-            std::fs::create_dir_all(&place).unwrap();
-        }
-        std::fs::write(room.join("tmp/crewhand-out/out-0001.txt"), "kept output\n").unwrap();
-        let sandbox =
-            crate::config::Sandbox { hidden: vec![home.clone()], tmp_dir: Some(room.join("tmp")), var_tmp_dir: Some(room.join("var-tmp")), ..crate::config::Sandbox::default() };
-        let view = View::of(&sandbox);
-        assert!(view.shows(&room.join("tmp/crewhand-out/out-0001.txt")), "a kept output of the worker");
-        assert!(view.shows(&room.join("var-tmp/image.tar")));
-        assert!(!view.shows(&other.join("tmp/x")) && !view.shows(&home.join(".ssh/id")), "the rest of the hidden folder stays hidden");
-        std::os::unix::fs::symlink(home.join(".ssh"), room.join("tmp/keys")).unwrap();
-        assert!(!view.shows(&room.join("tmp/keys/id")), "a link from the /tmp of the worker into the hidden folder");
-        let reader = View::of(&crate::config::Sandbox { tmp_dir: None, var_tmp_dir: None, ..sandbox });
-        assert!(!reader.shows(&room.join("tmp/crewhand-out/out-0001.txt")), "without an own /tmp nothing changes");
-    }
-
-    #[test]
-    fn the_file_tools_keep_out_of_hidden_folders_also_through_links_and_walks() {
-        let root = folder();
-        let (home, work) = (root.join("home"), root.join("home/work"));
-        let ssh = home.join(".ssh");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&ssh).unwrap();
-        std::fs::write(ssh.join("id"), "SECRET-KEY\n").unwrap();
-        std::fs::write(work.join("a.txt"), "plain\n").unwrap();
-        let view = View::new(std::slice::from_ref(&home), std::slice::from_ref(&work));
-        // An own /tmp, so that the /tmp of the computer, where this test runs, is not writable.
-        let own = root.join("own-tmp");
-        std::fs::create_dir_all(&own).unwrap();
-        let places = |view| Places { work: &work, tmp: Some(&own), writable: true, view };
-        // A link in the work folder to a hidden file: read refuses it, and a walk skips it.
-        std::os::unix::fs::symlink(ssh.join("id"), work.join("link")).unwrap();
-        assert!(format!("{:#}", read(&work, &view, &json!({"file_path": "link"}), 0, 0).unwrap_err()).contains("hides"));
-        assert_eq!(grep(&work, &view, &json!({"pattern": "SECRET"})).unwrap(), "No matches found");
-        assert_eq!(grep(&work, &view, &json!({"pattern": "SECRET", "path": root.to_str().unwrap()})).unwrap(), "No matches found");
-        assert_eq!(glob(&work, &view, &json!({"pattern": "id", "path": root.to_str().unwrap()})).unwrap(), "No files found");
-        // A link to a file in the hidden folder that does not exist yet: no write creates it.
-        std::os::unix::fs::symlink(ssh.join("authorized_keys"), work.join("dangling")).unwrap();
-        assert!(write(&work, &places(&view), &json!({"file_path": "dangling", "content": "key"})).is_err());
-        assert!(!ssh.join("authorized_keys").exists());
-        // Without a view, a dangling link still leads no write out of the work folder.
-        std::os::unix::fs::symlink(root.join("outside.txt"), work.join("out")).unwrap();
-        assert!(write(&work, &places(&View::default()), &json!({"file_path": "out", "content": "x"})).is_err());
-        assert!(!root.join("outside.txt").exists());
-        // The shown folder stays open, and a chain of links resolves to its end.
-        assert!(read(&work, &view, &json!({"file_path": "a.txt"}), 0, 0).unwrap().contains("plain"));
-        std::os::unix::fs::symlink(work.join("link"), work.join("link2")).unwrap();
-        assert_eq!(resolved(&work.join("link2")), Some(ssh.join("id")));
-        assert!(grep(&work, &view, &json!({"pattern": "plain", "path": root.to_str().unwrap()})).unwrap().contains("a.txt"));
-    }
-
-    #[test]
-    fn a_search_names_a_hidden_place_and_goes_through_one_that_holds_a_shown_folder() {
-        let root = folder();
-        let (home, work) = (root.join("home"), root.join("home/work"));
-        std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::write(home.join(".ssh/id.txt"), "plain key\n").unwrap();
-        std::fs::write(work.join("a.txt"), "plain\n").unwrap();
-        let view = View::new(std::slice::from_ref(&home), std::slice::from_ref(&work));
-        let find = |path: &str| glob(&work, &view, &json!({"pattern": "*.txt", "path": path})).map_err(|e| format!("{e:#}"));
-        let search = |path: &str| grep(&work, &view, &json!({"pattern": "plain", "path": path, "output": "files"})).map_err(|e| format!("{e:#}"));
-        for hidden in ["../.ssh", "../.ssh/id.txt"] {
-            assert!(find(hidden).unwrap_err().contains("hides"), "{hidden}");
-            assert!(search(hidden).unwrap_err().contains("hides"), "{hidden}");
-        }
-        for above in ["..", home.to_str().unwrap()] {
-            assert_eq!(find(above).unwrap(), "work/a.txt");
-            assert_eq!(search(above).unwrap(), "1 match in 1 file:\n\nwork/a.txt: 1");
-        }
-    }
-
-    #[test]
-    fn a_write_goes_through_no_link_and_the_deepest_folder_of_the_view_decides() {
-        let root = folder();
-        let (home, work) = (root.join("home"), root.join("home/work"));
-        let (ssh, secrets) = (home.join(".ssh"), work.join(".secrets"));
-        for dir in [&ssh, &secrets] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        std::fs::write(secrets.join("token"), "TOKEN\n").unwrap();
-        let view = View::new(&[home.clone(), secrets.clone()], std::slice::from_ref(&work));
-        let own = root.join("own-tmp");
-        std::fs::create_dir_all(&own).unwrap();
-        let places = Places { work: &work, tmp: Some(&own), writable: true, view: &view };
-        // A link at the end of the path is not written through, also to a file of the work folder.
-        std::fs::write(work.join("a.txt"), "a\n").unwrap();
-        std::os::unix::fs::symlink(work.join("a.txt"), work.join("to-a")).unwrap();
-        let refused = write(&work, &places, &json!({"file_path": "to-a", "content": "x"})).unwrap_err();
-        assert!(format!("{refused:#}").contains("is a link"), "{refused:#}");
-        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "a\n");
-        // A folder that is a link into the hidden folder: its real place decides.
-        std::os::unix::fs::symlink(&ssh, work.join("dir")).unwrap();
-        assert!(write(&work, &places, &json!({"file_path": "dir/authorized_keys", "content": "key"})).is_err());
-        assert!(!ssh.join("authorized_keys").exists());
-        // A hidden folder in a shown one stays hidden.
-        assert!(read(&work, &view, &json!({"file_path": ".secrets/token"}), 0, 0).is_err());
-        assert!(!view.shows(&secrets.join("token")) && view.shows(&work.join("a.txt")));
-        // A chain of more links than resolved follows counts as hidden, and is no place to write.
-        let mut target = work.join("a.txt");
-        for n in 0..=MOST_LINKS {
-            let link = work.join(format!("l{n}"));
-            std::os::unix::fs::symlink(&target, &link).unwrap();
-            target = link;
-        }
-        assert_eq!(resolved(&target), None);
-        assert!(!view.shows(&target) && may_write(&target, &places).is_err());
-    }
-
-    #[test]
-    fn a_read_takes_an_offset_and_a_limit_of_any_size() {
-        let dir = folder();
-        let part = |offset: f64, limit: Option<f64>| read(&dir, &View::default(), &serde_json::json!({"file_path": "notes.md", "offset": offset, "limit": limit}), 0, 0).unwrap();
-        let rest = part(2.0, Some(1e30));
-        assert!(rest.contains("\n2: two\n3: three\n") && !rest.contains("1: one"), "{rest}");
-        for (offset, limit) in [(1e30, None), (1e30, Some(1.0)), (1e30, Some(1e30)), (4.0, Some(1e30))] {
-            assert!(part(offset, limit).contains("is past the end: the file has 3 lines"), "{offset} {limit:?}");
-        }
-        assert!(part(-5.0, Some(-5.0)).contains("\n1: one\n(lines 1-1 of 3."), "the first line at least");
-    }
-
-    #[test]
-    fn glob_names_a_folder_that_it_cannot_search() {
-        let dir = folder();
-        std::fs::write(dir.join("a.txt"), "x\n").unwrap();
-        std::fs::create_dir(dir.join("empty")).unwrap();
-        let find = |path: &str| glob(&dir, &View::default(), &serde_json::json!({"pattern": "*.txt", "path": path})).map_err(|e| format!("{e:#}"));
-        assert!(find("gone").unwrap_err().contains("not found"));
-        assert!(find("a.txt/below").unwrap_err().contains("cannot read"));
-        assert!(find("a.txt").unwrap_err().contains("is a file, not a folder"));
-        assert_eq!(find("empty").unwrap(), "No files found");
-        assert!(find(".").unwrap().contains("a.txt"));
-    }
-
-    #[test]
-    fn writes_stay_in_the_work_folder_and_tmp() {
-        let dir = filled(Folder::named(&Path::new(env!("CARGO_MANIFEST_DIR")).join("target"), "test"));
-        let work = dir.join("src");
-        let places = Places { view: &View::default(), work: &work, tmp: None, writable: true };
-        let ok = |p: &str| may_write(&resolve(&work, p), &places).is_ok();
-        assert!(ok("new/file.kt") && ok("a.kt") && ok("/tmp/x/y.txt"));
-        assert!(!ok("../notes.md"), "a parent folder");
-        assert!(!ok("/etc/passwd") && !ok("new/../../notes.md"));
-        std::os::unix::fs::symlink(&dir, work.join("out")).unwrap();
-        assert!(!ok("out/notes.md"), "a link that leads out");
-        assert!(may_write(&resolve(&work, "a.kt"), &Places { writable: false, ..places }).is_err(), "a read-only session");
-        // With an own /tmp of the worker, that folder is writable and the /tmp of the computer is not.
-        let own = dir.join("own-tmp");
-        std::fs::create_dir_all(&own).unwrap();
-        let with_own = Places { view: &View::default(), work: &work, tmp: Some(&own), writable: true };
-        assert!(may_write(&own.join("x/y.txt"), &with_own).is_ok());
-        assert!(may_write(Path::new("/tmp/crewhand-not-own.txt"), &with_own).is_err());
-    }
-
-    #[test]
-    fn glob_and_grep_find_at_any_depth() {
-        let dir = folder();
-        let found = glob(&dir, &View::default(), &json!({"pattern": "*.kt"})).unwrap();
-        assert!(found.contains("src/a.kt") && found.contains("src/deep/b.kt"), "{found}");
-        assert_eq!(glob(&dir, &View::default(), &json!({"pattern": "src/*.kt"})).unwrap(), "src/a.kt");
-        let long = format!("needle {}", "\u{e4}".repeat(1500));
-        std::fs::write(dir.join("long.md"), &long).unwrap();
-        let hit = grep(&dir, &View::default(), &json!({"pattern": "needle", "path": "long.md"})).unwrap();
-        let shown = hit.lines().find(|l| l.contains("needle")).unwrap();
-        assert!(shown.ends_with(" (line truncated)") && shown.len() > 1900 && shown.len() < 2100, "{}", shown.len());
-        std::fs::remove_file(dir.join("long.md")).unwrap();
-        let found = grep(&dir, &View::default(), &json!({"pattern": "^class [AB]", "include": "*.kt"})).unwrap();
-        assert!(found.starts_with("2 matches:") && found.contains("src/a.kt\n1: class A"), "{found}");
-        std::fs::write(dir.join("p.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
-        assert!(read_image(&dir, &View::default(), &json!({"file_path": "p.png"})).unwrap().1.starts_with("data:image/png;base64,"));
-        assert!(read_image(&dir, &View::default(), &json!({"file_path": "notes.md"})).is_err());
-        assert_eq!(grep(&dir, &View::default(), &json!({"pattern": "nothing-here"})).unwrap(), "No matches found");
-    }
-
-    fn git(dir: &Path, args: &[&str]) {
-        let ok = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap().status.success();
-        assert!(ok, "git {args:?}");
-    }
-
-    #[test]
-    fn a_folder_that_git_ignores_is_searched_whole() {
-        let dir = folder();
-        git(&dir, &["init", "-q"]);
-        std::fs::write(dir.join(".gitignore"), "build/\nvendor/\n").unwrap();
-        std::fs::create_dir_all(dir.join("build/gen/deep")).unwrap();
-        std::fs::write(dir.join("build/gen/deep/c.kt"), "class C\n").unwrap();
-        std::fs::create_dir_all(dir.join("vendor/lib")).unwrap();
-        std::fs::write(dir.join("vendor/lib/d.kt"), "class D\n").unwrap();
-        // The work folder inside an ignored folder, and a path into one from the top of the repository.
-        let found = grep(&dir.join("build"), &View::default(), &json!({"pattern": "^class"})).unwrap();
-        assert!(found.contains("gen/deep/c.kt\n1: class C"), "{found}");
-        assert_eq!(glob(&dir.join("build/gen"), &View::default(), &json!({"pattern": "*.kt"})).unwrap(), "deep/c.kt");
-        let found = grep(&dir, &View::default(), &json!({"pattern": "^class", "path": "vendor/lib"})).unwrap();
-        assert!(found.contains("d.kt\n1: class D"), "{found}");
-        let found = grep(&dir, &View::default(), &json!({"pattern": "^class"})).unwrap();
-        assert!(found.starts_with("2 matches:") && !found.contains("class C") && !found.contains("class D"), "{found}");
-    }
-
-    #[test]
-    fn files_come_in_the_order_of_their_paths() {
-        let names = ["z.txt", "m/b.txt", "a.txt", "m/a.txt", "k.txt", "b/z.txt", "y.txt", "c.txt", "a-b.txt", "a/x.txt"];
-        let mut sorted = names.to_vec();
-        // By the parts of the path: a/x.txt before a-b.txt.
-        sorted.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
-        let check = |dir: &Path| {
-            let found = grep(dir, &View::default(), &json!({"pattern": "hit"})).unwrap();
-            let shown: Vec<&str> = found.lines().filter(|l| l.ends_with(".txt")).collect();
-            assert_eq!(shown, sorted, "{found}");
-        };
-        // Outside a repository, in a repository with tracked and untracked files, and in an ignored folder.
-        let plain = folder();
-        let repo = folder();
-        git(&repo, &["init", "-q"]);
-        let ignored = repo.join("out");
-        std::fs::write(repo.join(".gitignore"), "out/\n").unwrap();
-        for dir in [&plain, &repo, &ignored] {
-            std::fs::remove_dir_all(dir.join("src")).ok();
-            std::fs::remove_file(dir.join("notes.md")).ok();
-            for name in names.iter().rev() {
-                std::fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
-                std::fs::write(dir.join(name), "hit\n").unwrap();
-            }
-        }
-        git(&repo, &["add", "z.txt", "k.txt", "m/b.txt"]);
-        check(&plain);
-        check(&repo);
-        check(&ignored);
-    }
-}
+mod tests;
