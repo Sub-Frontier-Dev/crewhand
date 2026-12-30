@@ -45,6 +45,22 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
+      # A person writes it, because a list of pull requests does not tell a user what changed for them.
+      - name: Take the message of the release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          notes=".github/releases/$VERSION.md"
+          mkdir out
+          if grep -q '[^[:space:]]' "$notes"; then
+            cp "$notes" out/notes.md
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::$notes is missing or empty. Write the message of the release into it."
+            exit 1
+          else
+            echo "::warning::$notes is missing or empty. A release of this version needs it."
+          fi
+
       - name: Build
         run: cargo build --release --locked --target "$TARGET"
 
@@ -67,7 +83,6 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker build --file Containerfile --tag "$image:$VERSION" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$GITHUB_SHA" dist
           [ "$(docker run --rm "$image:$VERSION" --version)" = "crewhand $VERSION" ]
-          mkdir out
           docker save --output out/image.tar "$image:$VERSION"
           cp dist/*.tar.gz dist/*.tar.gz.sha256 out/
 
@@ -97,10 +112,10 @@ jobs:
           path: out
 
       - name: Publish the release
-        # A version before 1.0.0 and a version with a suffix, such as 1.2.0-rc.1, is a prerelease.
+        # Only a version with a suffix, such as 1.2.0-rc.1, is a prerelease. A number below 1.0.0 already says that things can change.
         run: |
-          set -- "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
-          case "$VERSION" in 0.* | *-*) set -- "$@" --prerelease ;; esac
+          set -- "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file out/notes.md
+          case "$VERSION" in *-*) set -- "$@" --prerelease ;; esac
           gh release create "$@" out/*.tar.gz out/*.tar.gz.sha256
 
       - name: Push the container image
